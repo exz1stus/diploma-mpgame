@@ -29,6 +29,11 @@ impl SunPosition {
         }
     }
 
+    /// Direct solar exposure on a level surface.
+    pub fn exposure(self) -> f64 {
+        self.up.max(0.0)
+    }
+
     /// Angle above the horizon in radians; negative at night.
     pub fn elevation(self) -> f64 {
         self.up.clamp(-1.0, 1.0).asin()

@@ -1,4 +1,6 @@
-// Client-owned layout. Letter bindings use Bevy KeyCode names KeyA through KeyZ.
+// Edit bindings below and restart the client. Custom files may be supplied via INVENTORY_CONFIG_DIR.
+// Use physical Bevy key names (KeyA–KeyZ, Digit0–Digit9, F1–F12, arrows, Tab, Escape, etc.).
+// F5 is reserved for asset reload. The slots tuple is ordered from slot 1 to slot 10.
 (
     schema_version: 1,
     slot_size_px: 52.0,
@@ -9,9 +11,21 @@
         (profile: "iron_chest", columns: 8),
     ],
     bindings: (
-        toggle_inventory: "KeyI",
-        interact_or_collect: "KeyE",
+        move_up: "KeyW",
+        move_left: "KeyA",
+        move_down: "KeyS",
+        move_right: "KeyD",
+        interact_or_collect: "KeyF",
+        swap_oxygen: "KeyQ",
+        recharge_suit: "KeyR",
+        crafting: "KeyC",
+        navigation: "KeyM",
+        backpack: "KeyB",
         drop_selected: "KeyG",
+        cancel: "KeyX",
+        crew: "Tab",
+        pause: "Escape",
+        slots: ("Digit1", "Digit2", "Digit3", "Digit4", "Digit5", "Digit6", "Digit7", "Digit8", "Digit9", "Digit0"),
     ),
     empty_rgba: (35, 49, 51, 255),
     selected_rgba: (222, 169, 91, 255),

@@ -1,5 +1,6 @@
 mod assets;
 mod config;
+mod controls;
 mod entities;
 mod inventory;
 mod net;

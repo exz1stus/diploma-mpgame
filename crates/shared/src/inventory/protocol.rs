@@ -56,6 +56,21 @@ pub enum InventoryAction {
     MineObject {
         anchor: crate::world::TilePos,
     },
+    ClickSlot {
+        target: SlotRef,
+        cursor_revision: u64,
+        split: bool,
+    },
+    EquipPack {
+        source: SlotRef,
+    },
+    RemovePack {
+        expected_revision: u64,
+    },
+    TransferPackSection {
+        source: SlotRef,
+        quantity: u32,
+    },
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

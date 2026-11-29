@@ -129,8 +129,9 @@ impl SunLight {
         // Worldgen's Y grows southward, so north is world -Y.
         let toward_sun = Vec2::new(sun.east as f32, -sun.north as f32);
         // Horizontal over vertical extent of the sun direction: the cotangent of its elevation.
-        let length = if sun.up > 0.0 {
-            (toward_sun.length() / sun.up as f32).min(style.max_length)
+        let exposure = sun.exposure() as f32;
+        let length = if exposure > 0.0 {
+            (toward_sun.length() / exposure).min(style.max_length)
         } else {
             style.max_length
         };
@@ -394,8 +395,13 @@ pub fn update_sun(
         x: tile.x as i64,
         y: tile.y as i64,
     });
-    let sun = SunPosition::at(clock.time_of_day(), place, &world.planet);
-    light.set_if_neq(SunLight::new(sun, config.objects.shadow));
+    let Some(reading) = clock.reading() else {
+        return;
+    };
+    let sun = SunPosition::at(reading.solar_hour, place, &world.planet);
+    let mut sunlight = SunLight::new(sun, config.objects.shadow);
+    sunlight.alpha *= reading.daylight;
+    light.set_if_neq(sunlight);
 }
 
 /// Moves every sun shadow with the sun: one uniform per sheet (occlusion stays put).

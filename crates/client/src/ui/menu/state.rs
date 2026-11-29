@@ -4,7 +4,11 @@ use std::net::SocketAddr;
 
 use bevy::prelude::*;
 
-use crate::{inventory::InventoryClient, net::session::SessionIntent};
+use crate::{
+    controls::{Action, GameplayBindings, shortcut_modifier_active},
+    inventory::InventoryClient,
+    net::session::SessionIntent,
+};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Screen {
@@ -81,10 +85,14 @@ impl MenuState {
 
 pub fn toggle_menu(
     keys: Res<ButtonInput<KeyCode>>,
+    bindings: Res<GameplayBindings>,
     inventory: Res<InventoryClient>,
     mut menu: ResMut<MenuState>,
 ) {
-    if inventory.escape_consumed || !keys.just_pressed(KeyCode::Escape) {
+    if inventory.escape_consumed
+        || shortcut_modifier_active(&keys)
+        || !bindings.just_pressed(&keys, Action::Pause)
+    {
         return;
     }
     match menu.screen {

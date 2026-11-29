@@ -84,6 +84,7 @@ pub(crate) fn plugin(app: &mut App) {
 fn on_client_event(
     event: On<RenetServerEvent>,
     tick_counter: Res<TickCounter>,
+    time: Res<shared::world_time::TimeOfDay>,
     config: Res<AppConfig>,
     mut commands: Commands,
     mut params: ParamSet<(
@@ -95,7 +96,7 @@ fn on_client_event(
 ) {
     match **event {
         ServerEvent::ClientConnected { client_id } => {
-            let world = build_world_snapshot(config.tickrate, &params.p1(), &registry);
+            let world = build_world_snapshot(config.tickrate, *time, &params.p1(), &registry);
             on_client_connected(
                 &mut params.p0(),
                 &mut clients,
@@ -200,10 +201,29 @@ mod tests {
         .unwrap();
         let mut inventory = config.inventory("player");
         inventory.slots[0].stack = Some(ItemStack {
+            contents: Vec::new(),
             charge: 0,
             item: "wood".into(),
             quantity: 5,
         });
+        let pack = ItemStack {
+            item: shared::inventory::BACKPACK.into(),
+            quantity: 1,
+            charge: 0,
+            contents: vec![
+                shared::inventory::InventorySlot {
+                    revision: 7,
+                    stack: Some(ItemStack {
+                        item: "tank_t2".into(),
+                        quantity: 1,
+                        charge: 354,
+                        contents: vec![]
+                    })
+                };
+                shared::inventory::PACK_SLOTS
+            ],
+        };
+        inventory.cursor.stack = Some(pack.clone());
         app.insert_resource(InventoryService::new(config));
         app.world_mut()
             .resource_mut::<ReplicationClients>()
@@ -252,8 +272,12 @@ mod tests {
         retire_entity(app.world_mut(), player);
         let mut ground = app.world_mut().query::<&GroundItem>();
         let drops: Vec<_> = ground.iter(app.world()).collect();
-        assert_eq!(drops.len(), 1);
-        assert_eq!(drops[0].stack.item, "wood");
-        assert_eq!(drops[0].stack.quantity, 5);
+        assert_eq!(drops.len(), 2);
+        assert!(drops.iter().any(|d| d.stack == pack));
+        assert!(
+            drops
+                .iter()
+                .any(|d| d.stack.item == "wood" && d.stack.quantity == 5)
+        );
     }
 }

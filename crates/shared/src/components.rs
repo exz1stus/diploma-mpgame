@@ -1,4 +1,7 @@
-use crate::inventory::{Chest, GroundItem};
+use crate::inventory::{
+    Chest, GroundItem,
+    survival::{ExpeditionRules, LifeSupport, SUITS, ThermalRisk, oxygen_drain},
+};
 use crate::{movement::TickNumber, replication::ReplicatedComponent};
 use bevy::math::Vec2;
 use bevy_ecs::component::Component;
@@ -44,6 +47,45 @@ pub struct Ownership {
 #[derive(Component, Serialize, Deserialize)]
 pub struct Health(pub u16);
 
+/// Compact transponder broadcast. Cargo contents and individual items stay private.
+#[derive(Component, Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CrewTelemetry {
+    pub oxygen_seconds: u16,
+    pub oxygen_percent: u8,
+    pub suit: SuitTelemetry,
+    pub exposed_to_cold: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum SuitTelemetry {
+    None,
+    Insulated,
+    Powered(u8),
+}
+
+impl CrewTelemetry {
+    pub fn from_gear(gear: &LifeSupport, rules: &ExpeditionRules) -> Self {
+        let percent = |charge, capacity| {
+            (100 * u32::from(charge))
+                .div_ceil(u32::from(capacity).max(1))
+                .min(100) as u8
+        };
+        Self {
+            oxygen_seconds: gear.tank.charge
+                / oxygen_drain(&gear.tank.item, gear.temperature_celsius),
+            oxygen_percent: percent(gear.tank.charge, rules.capacity(&gear.tank.item)),
+            suit: match &gear.suit {
+                Some(suit) if suit.item == SUITS[1] => {
+                    SuitTelemetry::Powered(percent(suit.charge, rules.crystal_seconds))
+                }
+                Some(_) => SuitTelemetry::Insulated,
+                None => SuitTelemetry::None,
+            },
+            exposed_to_cold: gear.thermal_risk() != ThermalRisk::Safe,
+        }
+    }
+}
+
 macro_rules! assign_network_ids {
     ($first:ident $(, $rest:ident)* $(,)?) => {
         #[repr(u16)]
@@ -71,5 +113,6 @@ assign_network_ids!(
     Health,
     EntityKind,
     Chest,
-    GroundItem
+    GroundItem,
+    CrewTelemetry
 );

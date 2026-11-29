@@ -1,6 +1,7 @@
-//! Placeholder world visuals for chests and dropped inventory items.
+//! World visuals for storage, dropped cargo, and expedition sites.
 
-use crate::schedule::ClientSet;
+use super::atlas::{self, UiAtlas};
+use crate::{render_layers, schedule::ClientSet};
 use bevy::prelude::*;
 use shared::{
     components::NetworkPhysicsState,
@@ -15,14 +16,23 @@ pub(super) fn plugin(app: &mut App) {
 }
 
 fn draw_world_items(
+    mut commands: Commands,
     config: Res<InventoryConfig>,
+    atlas: Res<UiAtlas>,
+    images: Res<Assets<Image>>,
     chests: Query<&NetworkPhysicsState, With<Chest>>,
-    ground: Query<(&NetworkPhysicsState, &GroundItem)>,
+    mut ground: Query<(
+        Entity,
+        &NetworkPhysicsState,
+        &GroundItem,
+        &mut Transform,
+        Option<&Sprite>,
+    )>,
     mut gizmos: Gizmos,
 ) {
     for state in &chests {
         let p = state.position;
-        let size = 14.0;
+        let size = super::input::CHEST_HALF_WIDTH;
         let color = Color::srgb(0.65, 0.4, 0.18);
 
         let points = [
@@ -37,10 +47,29 @@ fn draw_world_items(
         }
     }
 
-    for (state, ground) in &ground {
+    let ready = atlas.ready(&images);
+    for (entity, state, item, mut transform, sprite) in &mut ground {
+        if ready && let Some(region) = atlas::item(&item.stack.item) {
+            let position = state
+                .position
+                .extend(render_layers::y_sorted(state.position.y));
+            if transform.translation != position {
+                transform.translation = position;
+            }
+            let desired = atlas.ground_sprite(region, super::input::PICKUP_HIT_RADIUS * 2.);
+            if sprite
+                .is_none_or(|sprite| sprite.rect != desired.rect || sprite.image != desired.image)
+            {
+                commands.entity(entity).try_insert(desired);
+            }
+            continue;
+        }
+        if sprite.is_some() {
+            commands.entity(entity).try_remove::<Sprite>();
+        }
         let color = config
             .items
-            .get(&ground.stack.item)
+            .get(&item.stack.item)
             .map_or(Color::WHITE, |item| {
                 let (r, g, b, a) = item.fallback_rgba;
 
@@ -52,7 +81,7 @@ fn draw_world_items(
                 )
             });
 
-        gizmos.circle_2d(state.position, 7.0, color);
+        gizmos.circle_2d(state.position, super::input::PICKUP_RADIUS, color);
     }
 }
 

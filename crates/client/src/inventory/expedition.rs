@@ -1,21 +1,13 @@
+use super::state::Station;
 use super::{presentation as paint, state::InventoryClient};
+use crate::controls::{Action, GameplayBindings};
 use bevy::math::Vec2;
 use bevy_egui::egui;
-use shared::inventory::{InventoryAction, InventoryConfig, ItemStack, SlotRef, survival::*};
+use shared::{
+    inventory::{InventoryAction, InventoryConfig, survival::*},
+    world_time::{Phase, Reading},
+};
 
-fn location(contact: &SiteContact) -> Vec2 {
-    Vec2::new(contact.position[0] as f32, contact.position[1] as f32)
-}
-pub(super) fn near_site(view: &ExpeditionView, origin: Vec2) -> Option<&SiteContact> {
-    view.contacts
-        .iter()
-        .filter(|c| c.remaining > 0 && location(c).distance(origin) <= SITE_RADIUS)
-        .min_by(|a, b| {
-            location(a)
-                .distance_squared(origin)
-                .total_cmp(&location(b).distance_squared(origin))
-        })
-}
 fn label<'a>(config: &'a InventoryConfig, id: &'a str) -> &'a str {
     config.items.get(id).map_or(id, |d| d.display_name.as_str())
 }
@@ -32,387 +24,527 @@ fn button(
     title: &str,
     action: ExpeditionAction,
 ) {
-    if ui
-        .add_enabled(enabled && ready(client), egui::Button::new(title))
-        .clicked()
-    {
+    if paint::button(ui, title, enabled && ready(client)) {
         client.enqueue(InventoryAction::Expedition(action));
     }
 }
 
-pub(super) fn category(item: &str, consumable: bool) -> &'static str {
-    if TANKS.contains(&item) || SUITS.contains(&item) {
+pub(super) fn category(item: &str, config: &InventoryConfig) -> &'static str {
+    use shared::inventory::definitions::MissionItemKind;
+    let definition = config.items.get(item);
+    if let Some(kind) = definition.and_then(|d| d.mission_kind) {
+        return match kind {
+            MissionItemKind::Blueprint => "Blueprint",
+            MissionItemKind::ShipComponent => "Ship component",
+            MissionItemKind::Quest => "Mission cargo",
+        };
+    }
+    if item == shared::inventory::BACKPACK || TANKS.contains(&item) || SUITS.contains(&item) {
         "Equipment"
     } else if item == BEACON {
         "Mission cargo"
-    } else if consumable {
+    } else if definition.is_some_and(|d| d.consume.is_some()) {
         "Consumable"
     } else {
         "Material"
     }
 }
-pub(super) fn equipment(
+fn gauge(
     ui: &mut egui::Ui,
-    config: &InventoryConfig,
-    client: &mut InventoryClient,
-    source: SlotRef,
-    stack: &ItemStack,
+    label: &str,
+    value: &str,
+    fraction: f32,
+    tint: egui::Color32,
+    size: f32,
+    hint: &str,
 ) {
-    if TANKS.contains(&stack.item.as_str()) {
-        ui.label(format!(
-            "Oxygen   {} / {} s",
-            stack.charge / OXYGEN_SECOND,
-            config.expedition.capacity(&stack.item) / OXYGEN_SECOND
-        ));
-    } else if stack.item == SUITS[1] {
-        ui.label(format!("Crystal charge   {} s", stack.charge));
-    }
-    if TANKS.contains(&stack.item.as_str()) || SUITS.contains(&stack.item.as_str()) {
-        button(ui, client, true, "Equip", ExpeditionAction::Equip(source));
-    }
-}
-
-fn direction(delta: Vec2) -> String {
-    let bearings = ["E", "NE", "N", "NW", "W", "SW", "S", "SE"];
-    let sector = (delta.y.atan2(delta.x) / std::f32::consts::FRAC_PI_4).round() as i32;
-    format!(
-        "{}   {} tiles",
-        bearings[sector.rem_euclid(8) as usize],
-        (delta.length() / shared::world::TILE_SIZE).ceil() as u32
-    )
-}
-
-fn instruments(ui: &mut egui::Ui, config: &InventoryConfig, view: &ExpeditionView) {
-    let temp = view.gear.temperature_celsius;
-    let tank = &view.gear.tank;
-    let drain = oxygen_drain(&tank.item, temp);
-    ui.add(
-        egui::ProgressBar::new(
-            f32::from(tank.charge) / f32::from(config.expedition.capacity(&tank.item).max(1)),
-        )
-        .desired_width(195.0)
-        .fill(paint::GREEN)
-        .text(format!(
-            "O₂   {}   ·   {temp:.1} °C",
-            duration(u32::from(tank.charge / drain))
-        )),
-    );
-    if tank.charge / drain <= 30 {
-        ui.colored_label(
-            egui::Color32::LIGHT_RED,
-            "Low oxygen • Change tank or return to ship",
+    let (rect, response) = ui.allocate_exact_size(egui::Vec2::splat(size), egui::Sense::hover());
+    let p = ui.painter();
+    let c = rect.center();
+    let radius = size * 0.45;
+    p.circle_filled(c, radius + 2., paint::INK);
+    p.circle_stroke(c, radius + 1., egui::Stroke::new(2., paint::BORDER));
+    for i in 0..26 {
+        let angle = |n: f32| (135.0 + n * 270. / 26.).to_radians();
+        let pt = |n: f32| c + egui::Vec2::angled(angle(n)) * (radius - 3.);
+        p.line_segment(
+            [pt(i as f32), pt(i as f32 + 0.87)],
+            egui::Stroke::new(
+                3.,
+                if (i as f32) < fraction.clamp(0., 1.) * 26. {
+                    tint
+                } else {
+                    paint::PANEL
+                },
+            ),
         );
     }
-    if temp <= -12.0 {
-        let safe = view
-            .gear
-            .suit
-            .as_ref()
-            .is_some_and(|s| temp > -40.0 || (s.item == SUITS[1] && s.charge > 0));
-        if !safe {
-            ui.colored_label(
-                egui::Color32::LIGHT_RED,
-                "Cold injury • Thermal protection required",
-            );
+    p.text(
+        c - egui::vec2(0., 7.),
+        egui::Align2::CENTER_CENTER,
+        label,
+        egui::FontId::monospace(10.),
+        tint,
+    );
+    p.text(
+        c + egui::vec2(0., 7.),
+        egui::Align2::CENTER_CENTER,
+        value,
+        egui::FontId::monospace((size * 0.23).min(17.)),
+        paint::CREAM,
+    );
+    response.on_hover_text(hint);
+}
+
+fn health_gauge(ui: &mut egui::Ui, config: &InventoryConfig, health: u16, size: f32) {
+    gauge(
+        ui,
+        "HP",
+        &health.to_string(),
+        f32::from(health) / f32::from(config.rules.max_health),
+        if health <= config.rules.max_health / 4 {
+            paint::DANGER
+        } else {
+            paint::GREEN
+        },
+        size,
+        "Crew health",
+    );
+}
+
+pub(super) fn draw(
+    ctx: &egui::Context,
+    config: &InventoryConfig,
+    bindings: &GameplayBindings,
+    client: &mut InventoryClient,
+    clock: Option<Reading>,
+    crew_positions: &[(u64, Vec2)],
+) {
+    let gauge_size = (ctx.viewport_rect().width() * 0.066).clamp(39., 59.);
+    let Some(view) = client.state.expedition.as_deref() else {
+        egui::Area::new("life_support".into())
+            .movable(false)
+            .anchor(egui::Align2::RIGHT_TOP, [-7., 7.])
+            .show(ctx, |ui| {
+                if let Some(health) = client.state.health {
+                    health_gauge(ui, config, health, gauge_size);
+                }
+                if let Some(clock) = clock {
+                    day_clock(ui, clock);
+                }
+            });
+        if client.station == Some(Station::Radar) {
+            egui::Area::new("navigation".into())
+                .anchor(egui::Align2::LEFT_TOP, [12., 90.])
+                .movable(false)
+                .show(ctx, |ui| {
+                    paint::card().show(ui, |ui| {
+                        ui.heading("Navigation");
+                        ui.label(format!(
+                            "Position · {:.0}, {:.0}",
+                            client.position.x / shared::world::TILE_SIZE,
+                            client.position.y / shared::world::TILE_SIZE
+                        ));
+                    })
+                });
         }
-    }
-    if view.solar <= 20 && view.fuel == 0 {
-        ui.colored_label(paint::ACCENT, "Low solar • Fuel the backup generator");
-    }
-    if view.gear.suit.as_ref().is_some_and(|s| s.item == SUITS[1]) {
-        ui.label(format!(
-            "Suit cell   {} s",
-            view.gear.suit.as_ref().unwrap().charge
-        ));
-    }
-    if view.sos {
-        ui.colored_label(paint::GREEN, "SOS transmitted • Demo complete");
+        return;
+    };
+    let pos = client.position;
+    let docked = pos.length() <= SHIP_RADIUS;
+    let tank = &view.gear.tank;
+    let temp = view.gear.temperature_celsius;
+    let oxygen = tank.charge / oxygen_drain(&tank.item, temp);
+    let suit = view.gear.suit.as_ref();
+    let cold = view.gear.thermal_risk() != ThermalRisk::Safe;
+    let cell = suit.filter(|s| s.item == SUITS[1]);
+    let health = client.state.health.unwrap_or_default();
+    egui::Area::new("life_support".into())
+        .movable(false)
+        .anchor(egui::Align2::RIGHT_TOP, [-7., 7.])
+        .show(ctx, |ui| {
+            ui.spacing_mut().item_spacing = egui::vec2(2., 2.);
+            ui.horizontal(|ui| {
+                gauge(
+                    ui,
+                    "O₂",
+                    &duration(oxygen.into()),
+                    f32::from(tank.charge)
+                        / f32::from(config.expedition.capacity(&tank.item).max(1)),
+                    if oxygen <= 30 {
+                        paint::DANGER
+                    } else {
+                        paint::ACCENT
+                    },
+                    gauge_size + 8.,
+                    "Remaining oxygen at current temperature",
+                );
+                gauge(
+                    ui,
+                    "TEMP",
+                    &format!("{temp:.0}°"),
+                    if temp <= -40. {
+                        0.2
+                    } else if temp <= -12. {
+                        0.45
+                    } else if temp <= 0. {
+                        0.7
+                    } else {
+                        1.
+                    },
+                    if cold { paint::DANGER } else { paint::QUEST },
+                    gauge_size,
+                    "Local temperature in °C",
+                );
+                health_gauge(ui, config, health, gauge_size);
+                if let Some(cell) = cell {
+                    gauge(
+                        ui,
+                        "CELL",
+                        &duration(cell.charge.into()),
+                        f32::from(cell.charge) / f32::from(config.expedition.crystal_seconds),
+                        if cell.charge == 0 {
+                            paint::DANGER
+                        } else {
+                            paint::ACCENT
+                        },
+                        gauge_size,
+                        "Thermal suit energy",
+                    );
+                }
+            });
+            if let Some(clock) = clock {
+                day_clock(ui, clock);
+            }
+        });
+    stations(ctx, config, bindings, client, docked);
+    if client.station == Some(Station::Radar) {
+        super::radar::draw(ctx, config, client, crew_positions);
     }
 }
 
-pub(super) fn hud(
+fn day_clock(ui: &mut egui::Ui, clock: Reading) {
+    paint::card().inner_margin(4).show(ui, |ui| {
+        ui.horizontal(|ui| {
+            let (rect, response) =
+                ui.allocate_exact_size(egui::Vec2::splat(31.), egui::Sense::hover());
+            let p = ui.painter();
+            let center = rect.center();
+            p.circle_filled(center, 14.5, paint::INK);
+            let accent = match clock.phase {
+                Phase::Dawn | Phase::Dusk => paint::QUEST,
+                Phase::Day => paint::CREAM,
+                Phase::Night => paint::ACCENT,
+            };
+            for i in 0..24 {
+                let angle = |part: f64| (std::f64::consts::TAU * (part - 0.25)) as f32;
+                let start = f64::from(i) / 24.;
+                let at = |part| center + egui::Vec2::angled(angle(part)) * 12.5;
+                p.line_segment(
+                    [at(start), at(start + 0.029)],
+                    egui::Stroke::new(
+                        2.,
+                        if start <= clock.progress {
+                            accent
+                        } else {
+                            paint::BORDER
+                        },
+                    ),
+                );
+            }
+            if let Some(icon) = super::atlas::item("day_cycle") {
+                icon.paint_icon(p, rect.shrink(6.));
+            }
+            let nightfall = clock.phase == Phase::Dusk && clock.remaining <= 30.;
+            ui.vertical(|ui| {
+                ui.monospace(format!("DAY {:02} · {}", clock.day, clock.phase.label()));
+                let remaining = duration(clock.remaining.ceil() as u32);
+                if nightfall {
+                    ui.colored_label(paint::QUEST, format!("Nightfall in {remaining}"));
+                } else {
+                    ui.small(format!("Next phase in {remaining}"));
+                }
+            });
+            response.on_hover_text("Server-synchronized expedition clock");
+        });
+    });
+}
+
+fn stations(
     ctx: &egui::Context,
     config: &InventoryConfig,
-    client: &InventoryClient,
-    pos: Vec2,
-    ore: Option<Vec2>,
+    bindings: &GameplayBindings,
+    client: &mut InventoryClient,
+    docked: bool,
 ) {
-    let Some(view) = &client.state.expedition else {
-        return;
-    };
-    egui::Area::new("expedition_instruments".into())
-        .anchor(egui::Align2::LEFT_BOTTOM, [14.0, -14.0])
-        .interactable(false)
+    let width = ctx.viewport_rect().width();
+    let height = ctx.viewport_rect().height();
+    egui::Area::new("station_rail".into())
+        .movable(false)
+        .fixed_pos(egui::pos2(8., (height * 0.18).clamp(49., 96.)))
         .show(ctx, |ui| {
-            paint::card().show(ui, |ui| {
-                instruments(ui, config, view);
-                let target = client
-                    .waypoint
-                    .and_then(|id| view.contacts.iter().find(|c| c.id == id));
-                let (name, end) = target.map_or(("Main hull", Vec2::ZERO), |c| {
-                    (
-                        config.expedition.sites[usize::from(c.id)].name.as_str(),
-                        location(c),
-                    )
-                });
-                ui.label(format!("{name}   {}", direction(end - pos)));
-                if view.scan > 0 {
-                    if let Some(ore) = ore {
-                        ui.label(format!("Iron ore   {}", direction(ore - pos)));
-                    } else {
-                        ui.label("No iron ore in scanner range");
+            ui.visuals_mut().override_text_color = Some(paint::CREAM);
+            ui.spacing_mut().item_spacing = egui::Vec2::splat(paint::GAP);
+            ui.horizontal_top(|ui| {
+                ui.vertical(|ui| {
+                    for (station, id, hint) in [
+                        (Station::Oxygen, TANKS[1], "Workbench · Oxygen equipment"),
+                        (Station::Thermal, SUITS[0], "Workbench · Thermal protection"),
+                        (Station::Mission, BEACON, "Workbench · Mission cargo"),
+                        (Station::Generator, "generator", "Reserve generator"),
+                        (Station::Radar, "radar", "Crew radar"),
+                    ] {
+                        let selected = client.station == Some(station);
+                        let action = if station == Station::Radar {
+                            Some(Action::Navigation)
+                        } else if station.is_crafting() {
+                            Some(Action::Crafting)
+                        } else {
+                            None
+                        };
+                        let shortcut = action
+                            .and_then(|action| bindings.label(action))
+                            .map(|key| format!("{hint} [{key}]"));
+                        let resp = paint::icon_button(
+                            ui,
+                            id,
+                            (height * 0.081).clamp(28., 40.),
+                            if selected { paint::QUEST } else { paint::MUTED },
+                            selected,
+                            shortcut.as_deref().unwrap_or(hint),
+                        );
+                        if resp.clicked() {
+                            client.station = if selected { None } else { Some(station) };
+                            client.recipe = None;
+                        }
                     }
-                }
-                if let Some(site) = near_site(view, pos) {
-                    ui.label(format!(
-                        "[E] {}",
-                        config.expedition.sites[usize::from(site.id)].name
-                    ));
-                } else if pos.length() <= SHIP_RADIUS {
-                    ui.label("[I] Expedition • Ship stations");
-                } else {
-                    ui.label("[E] Break a nearby rock or deposit");
-                }
-                if let Some(p) = client.beacon_signal {
-                    ui.colored_label(
-                        paint::ACCENT,
-                        format!("Dropped beacon   {}", direction(p - pos)),
-                    );
-                }
-                if let Some(error) = &client.error {
-                    ui.colored_label(egui::Color32::LIGHT_RED, error);
+                });
+                if let Some(station) = client
+                    .station
+                    .filter(|station| !matches!(station, Station::Crew | Station::Radar))
+                {
+                    paint::card().show(ui, |ui| {
+                        ui.vertical(|ui| {
+                            ui.set_width((width * 0.28).clamp(160., 245.));
+                            egui::ScrollArea::vertical()
+                                .id_salt("station_contents")
+                                .max_height((height * 0.50).max(120.))
+                                .show(ui, |ui| match station {
+                                    Station::Generator => generator(ui, config, client, docked),
+                                    category => crafting(ui, config, client, category, docked),
+                                });
+                        })
+                    });
                 }
             });
         });
 }
 
-pub(super) fn console(ui: &mut egui::Ui, config: &InventoryConfig, client: &mut InventoryClient) {
-    let Some(view) = client.state.expedition.clone() else {
+fn generator(
+    ui: &mut egui::Ui,
+    config: &InventoryConfig,
+    client: &mut InventoryClient,
+    docked: bool,
+) {
+    let Some(v) = client.state.expedition.as_ref() else {
         return;
     };
-    let pos = client.position;
-    let docked = pos.length() <= SHIP_RADIUS;
-    instruments(ui, config, &view);
-    let objective = if view.sos {
-        "Signal received. The crew completed the expedition."
-    } else if view.polar_scan {
-        "Recover the polar beacon. Return it to the powered workbench with repair materials."
-    } else if view.final_suit_built {
-        "Scan for the polar emergency module. Pack charged tanks and cryo crystals for the return."
-    } else if view.t3_built {
-        "Break crystals on cold crater floors and fabricate the crystal suit."
-    } else if view.fragments == 3 {
-        "Blueprint complete. Bring sulfur, quartz, basalt and iron to the workbench for a T3 tank."
-    } else if view.scan == 3 {
-        "Search the engineering and navigation wrecks for blueprint fragments."
-    } else if view.scan_limit == 3 {
-        "Scan for the engineering and navigation wrecks."
-    } else if view.scan == 2 {
-        "Break boulders for quartz and build an insulated suit."
-    } else if view.scan_limit == 2 {
-        "Fill your new tank. Find quartz in boulders and sulfur in sulfur spikes."
-    } else {
-        "Press E beside rocks for coal and basalt. Break ore spikes on crater floors for 12 iron."
-    };
-    ui.colored_label(paint::ACCENT, objective);
+    ui.monospace("RESERVE GENERATOR");
+    ui.colored_label(
+        if v.powered {
+            paint::GREEN
+        } else {
+            paint::DANGER
+        },
+        if v.solar > 0 {
+            "Solar online"
+        } else if v.fuel > 0 {
+            "Generator online"
+        } else {
+            "Ship power offline"
+        },
+    );
     ui.label(format!(
-        "Equipped   {}   ·   {}",
-        label(config, &view.gear.tank.item),
-        view.gear
-            .suit
-            .as_ref()
-            .map_or("No thermal suit", |s| label(config, &s.item))
+        "Fuel {}   ·   Solar {}%",
+        duration(v.fuel),
+        v.solar
     ));
-    if let Some([x, y]) = view.gear.last_rescue {
-        ui.label(format!(
-            "Last rescue   {}",
-            direction(Vec2::new(x as f32, y as f32) - pos)
-        ));
-    }
-    if view.gear.rescues > 0 {
-        ui.label(format!(
-            "Emergency returns   {}   ·   Backpack cargo drops at the rescue site.",
-            view.gear.rescues
-        ));
-    }
-    if view.gear.suit.as_ref().is_some_and(|s| s.item == SUITS[1]) {
-        button(
-            ui,
-            client,
-            view.gear.suit.as_ref().is_some_and(|s| s.charge == 0),
-            "Load cryo crystal",
-            ExpeditionAction::ChargeSuit,
-        );
-    }
-    ui.separator();
-    ui.heading("Ship power");
-    ui.label(format!(
-        "{} in {}   ·   Solar {}%   ·   Battery {}/100   ·   Generator fuel {}",
-        if view.solar == 0 { "Dawn" } else { "Nightfall" },
-        duration(view.seconds_to_phase.into()),
-        view.solar,
-        view.battery,
-        duration(view.fuel)
+    ui.label(format!("Battery {}/100", v.battery));
+    let coal = available(client, "coal");
+    ui.small(format!(
+        "{coal} coal carried · {} s per coal",
+        config.expedition.coal_seconds
     ));
     if !docked {
-        ui.colored_label(paint::MUTED, "Return to the main hull to use its stations.");
+        ui.small("Return to the hull to refuel.");
     }
-    ui.horizontal_wrapped(|ui| {
-        button(ui, client, docked, "Feed 1 coal", ExpeditionAction::Fuel);
-        button(
-            ui,
-            client,
-            docked
-                && view.powered
-                && view.battery >= 10
-                && (view.scan < view.scan_limit || (view.final_suit_built && !view.polar_scan)),
-            "Scan region · 10 power",
-            ExpeditionAction::Scan,
-        );
-    });
-    ui.separator();
-    ui.heading("Crew radar");
-    ui.label(format!(
-        "Region scans   {}   ·   Blueprint fragments   {}/3",
-        view.scan, view.fragments
-    ));
-    radar(ui, config, &view, client, pos);
-    if let Some(site) = near_site(&view, pos) {
-        button(
-            ui,
-            client,
-            true,
-            "Work nearby site",
-            ExpeditionAction::WorkSite(site.id),
-        );
-    }
-    ui.separator();
-    ui.heading("Workbench");
-    let pack = client
+    button(
+        ui,
+        client,
+        docked && coal > 0 && !v.sos,
+        "Feed 1 coal",
+        ExpeditionAction::Fuel,
+    );
+}
+
+pub(super) fn available(client: &InventoryClient, item: &str) -> u64 {
+    client
         .state
         .views
         .iter()
         .find(|v| Some(v.id) == client.state.player)
-        .map(|v| v.inventory.clone());
-    for (i, recipe) in config.expedition.recipes.iter().enumerate() {
-        let repair = recipe.product == BEACON;
-        let title = if repair {
-            "Repair beacon and send SOS"
-        } else {
-            label(config, &recipe.product)
-        };
-        let needed: Vec<_> = recipe
-            .ingredients
-            .iter()
-            .map(|(id, n)| {
-                let held: u32 = pack
-                    .iter()
-                    .flat_map(|p| &p.slots)
-                    .filter_map(|s| s.stack.as_ref())
-                    .filter(|s| s.item == *id)
-                    .map(|s| s.quantity)
-                    .sum();
-                (held >= *n, format!("{} {held}/{n}", label(config, id)))
-            })
-            .collect();
-        let lock = match recipe.product.as_str() {
-            "tank_t3" if view.fragments < 3 => Some("Find the missing blueprint fragments"),
-            "suit_t2" if !view.t3_built => Some("Fabricate a T3 tank first"),
-            BEACON if !view.polar_scan => Some("Locate the polar wreck"),
-            _ => None,
-        };
-        ui.horizontal_wrapped(|ui| {
-            button(
-                ui,
-                client,
-                docked
-                    && view.powered
-                    && view.battery >= recipe.power
-                    && !view.sos
-                    && lock.is_none()
-                    && needed.iter().all(|n| n.0),
-                title,
-                ExpeditionAction::Fabricate(i as u16),
-            );
-            if let Some(reason) = lock {
-                ui.colored_label(paint::ACCENT, reason);
-                return;
-            }
-            ui.label(format!(
-                "{}   ·   {} power",
-                needed
-                    .iter()
-                    .map(|x| x.1.as_str())
-                    .collect::<Vec<_>>()
-                    .join(", "),
-                recipe.power
-            ));
-        });
-    }
-    if let Some(error) = &client.error {
-        ui.colored_label(egui::Color32::LIGHT_RED, error);
+        .into_iter()
+        .flat_map(|v| &v.inventory.slots)
+        .filter_map(|s| s.stack.as_ref())
+        .filter(|s| s.item == item)
+        .map(|s| u64::from(s.quantity))
+        .sum()
+}
+
+fn recipe_lock(product: &str, v: &ExpeditionView) -> Option<&'static str> {
+    match product {
+        "tank_t3" if v.fragments < 3 => Some("Recover blueprint fragments from both shipwrecks."),
+        "suit_t2" if !v.t3_built => Some("Fabricate the T3 oxygen tank first."),
+        BEACON if !v.polar_scan => Some("Locate the polar emergency module."),
+        _ => None,
     }
 }
 
-fn radar(
+fn crafting(
     ui: &mut egui::Ui,
     config: &InventoryConfig,
-    view: &ExpeditionView,
     client: &mut InventoryClient,
-    pos: Vec2,
+    category: Station,
+    docked: bool,
 ) {
-    let (rect, _) = ui.allocate_exact_size(
-        egui::vec2(ui.available_width(), 170.0),
-        egui::Sense::hover(),
-    );
-    let painter = ui.painter_at(rect);
-    painter.rect_filled(rect, 6, paint::INK);
-    let extent = view
-        .contacts
-        .iter()
-        .map(|c| location(c).length())
-        .fold(pos.length().max(500.0), f32::max);
-    let point = |p: Vec2| {
-        rect.center() + egui::vec2(p.x, -p.y) * (rect.height().min(rect.width()) * 0.44 / extent)
+    let Some(v) = client.state.expedition.as_ref() else {
+        return;
     };
-    for scale in [0.25, 0.5, 1.0] {
-        painter.circle_stroke(
-            rect.center(),
-            rect.height().min(rect.width()) * 0.44 * scale,
-            egui::Stroke::new(1.0, paint::BORDER),
-        );
-    }
-    painter.rect_filled(
-        egui::Rect::from_center_size(rect.center(), egui::vec2(8.0, 8.0)),
-        1,
-        paint::CREAM,
-    );
-    for c in &view.contacts {
-        painter.circle_filled(
-            point(location(c)),
-            3.5,
-            if c.remaining > 0 {
-                paint::ACCENT
+    ui.monospace(match category {
+        Station::Oxygen => "OXYGEN SYSTEMS",
+        Station::Thermal => "THERMAL ARMOR",
+        _ => "MISSION CARGO",
+    });
+    let mut selected = client.recipe;
+    let mut active = None;
+    ui.horizontal(|ui| {
+        for (i, recipe) in config.expedition.recipes.iter().enumerate() {
+            let id = recipe.product.as_str();
+            let group = if TANKS.contains(&id) {
+                Station::Oxygen
+            } else if SUITS.contains(&id) {
+                Station::Thermal
             } else {
+                Station::Mission
+            };
+            if group != category {
+                continue;
+            }
+            let chosen = selected == Some(i);
+            if chosen || active.is_none() {
+                active = Some(i);
+            }
+            let locked = recipe_lock(id, v);
+            let tint = if locked.is_some() {
                 paint::MUTED
-            },
-        );
-    }
-    painter.circle_stroke(point(pos), 6.0, egui::Stroke::new(2.0, paint::GREEN));
-    ui.horizontal_wrapped(|ui| {
-        ui.selectable_value(&mut client.waypoint, None, "Main hull");
-        for c in &view.contacts {
-            let site = &config.expedition.sites[usize::from(c.id)];
-            ui.selectable_value(
-                &mut client.waypoint,
-                Some(c.id),
-                format!("{} · {}", site.name, c.remaining),
+            } else if !v.powered || v.battery < recipe.power {
+                paint::DANGER
+            } else if recipe
+                .ingredients
+                .iter()
+                .any(|(k, n)| available(client, k) < u64::from(*n))
+            {
+                paint::QUEST
+            } else {
+                paint::GREEN
+            };
+            let resp = paint::icon_button(ui, id, 42., tint, chosen, label(config, id));
+            ui.painter().line_segment(
+                [
+                    resp.rect.left_bottom() + egui::vec2(5., -4.),
+                    resp.rect.left_bottom() + egui::vec2(15., -4.),
+                ],
+                egui::Stroke::new(2., tint),
             );
+            if locked.is_some() {
+                paint::item_glyph(
+                    ui.painter(),
+                    egui::Rect::from_min_size(
+                        resp.rect.right_bottom() - egui::Vec2::splat(16.),
+                        egui::Vec2::splat(14.),
+                    ),
+                    "lock",
+                    paint::QUEST,
+                );
+            }
+            if resp.clicked() {
+                selected = Some(i);
+                active = Some(i);
+            }
         }
     });
-    let target = client
-        .waypoint
-        .and_then(|id| view.contacts.iter().find(|c| c.id == id))
-        .map_or(Vec2::ZERO, location);
-    ui.label(format!("Bearing   {}", direction(target - pos)));
+    client.recipe = selected;
+    let Some(i) = active else {
+        return;
+    };
+    let recipe = &config.expedition.recipes[i];
+    ui.strong(label(config, &recipe.product));
+    ui.small(match category {
+        Station::Oxygen => "Extended breathing supply.",
+        Station::Thermal => "Protection against cold exposure.",
+        _ => "Repair the beacon to transmit SOS.",
+    });
+    let mut stocked = true;
+    ui.horizontal_wrapped(|ui| {
+        for (id, count) in &recipe.ingredients {
+            let have = available(client, id);
+            let enough = have >= u64::from(*count);
+            stocked &= enough;
+            ui.vertical(|ui| {
+                let (rect, response) =
+                    ui.allocate_exact_size(egui::Vec2::splat(28.), egui::Sense::hover());
+                paint::item_glyph(
+                    ui.painter(),
+                    rect,
+                    id,
+                    config
+                        .items
+                        .get(id)
+                        .map_or(paint::MUTED, |d| paint::color(d.fallback_rgba)),
+                );
+                response.on_hover_text(label(config, id));
+                ui.colored_label(
+                    if enough { paint::GREEN } else { paint::QUEST },
+                    format!("{have}/{count}"),
+                );
+            });
+        }
+    });
+    let lock = recipe_lock(&recipe.product, v);
+    if let Some(reason) = lock {
+        ui.horizontal(|ui| {
+            let (rect, _) = ui.allocate_exact_size(egui::Vec2::splat(18.), egui::Sense::hover());
+            paint::item_glyph(ui.painter(), rect, "blueprint", paint::ACCENT);
+            ui.add(egui::Label::new(egui::RichText::new(reason).color(paint::QUEST)).wrap());
+        });
+    } else if !docked {
+        ui.small("Requires ship workbench");
+    } else if !v.powered || v.battery < recipe.power {
+        ui.colored_label(paint::DANGER, "Insufficient ship power");
+    }
+    button(
+        ui,
+        client,
+        lock.is_none() && stocked && docked && v.powered && v.battery >= recipe.power && !v.sos,
+        &format!(
+            "{} · {} power",
+            if recipe.product == BEACON {
+                "Repair"
+            } else {
+                "Fabricate"
+            },
+            recipe.power
+        ),
+        ExpeditionAction::Fabricate(i as u16),
+    );
 }

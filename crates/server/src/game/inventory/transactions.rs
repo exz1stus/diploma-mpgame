@@ -33,7 +33,7 @@ pub(super) enum GroundChange {
 }
 
 impl Plan {
-    fn inventory<'a>(&'a mut self, world: &World, id: Id) -> Result<&'a mut Inventory> {
+    pub(super) fn inventory<'a>(&'a mut self, world: &World, id: Id) -> Result<&'a mut Inventory> {
         if let std::collections::btree_map::Entry::Vacant(entry) = self.inventories.entry(id) {
             let entity = lookup(world, id)?;
             let inventory = world
@@ -54,10 +54,7 @@ impl Plan {
         quantity: u32,
     ) -> Result<ItemStack> {
         let inventory = self.inventory(world, source.inventory)?;
-        let slot = inventory
-            .slots
-            .get_mut(usize::from(source.slot))
-            .ok_or(Error::NotFound)?;
+        let slot = inventory.slot_mut(source.slot).ok_or(Error::NotFound)?;
 
         if slot.revision != source.expected_revision {
             return Err(Error::StaleSlot);
@@ -70,9 +67,8 @@ impl Plan {
         }
 
         let moved = ItemStack {
-            charge: stack.charge,
-            item: stack.item.clone(),
             quantity,
+            ..stack.clone()
         };
 
         stack.quantity -= quantity;
@@ -92,6 +88,17 @@ impl Plan {
         config: &InventoryConfig,
         destination: Destination,
         stack: ItemStack,
+    ) -> Result<()> {
+        self.put_in_range(world, config, destination, stack, 0..usize::MAX)
+    }
+
+    pub(super) fn put_in_range(
+        &mut self,
+        world: &World,
+        config: &InventoryConfig,
+        destination: Destination,
+        stack: ItemStack,
+        range: std::ops::Range<usize>,
     ) -> Result<()> {
         let maximum = config
             .items
@@ -119,7 +126,7 @@ impl Plan {
                 if slot
                     .stack
                     .as_ref()
-                    .is_some_and(|existing| existing.item != stack.item)
+                    .is_some_and(|existing| !existing.compatible(&stack))
                 {
                     return Err(Error::IncompatibleStack);
                 }
@@ -135,7 +142,7 @@ impl Plan {
                     .enumerate()
                     .filter_map(|(index, slot)| {
                         slot.stack.as_ref().and_then(|existing| {
-                            (existing.item == stack.item && existing.quantity < maximum)
+                            (existing.compatible(&stack) && existing.quantity < maximum)
                                 .then_some(index)
                         })
                     });
@@ -158,6 +165,12 @@ impl Plan {
                 break;
             }
 
+            if inventory.cargo_reserved(index)
+                || !range.contains(&index)
+                || (stack.item == shared::inventory::BACKPACK && index >= inventory.main_len())
+            {
+                continue;
+            }
             let slot = &mut inventory.slots[index];
             let existing = slot.stack.as_ref().map_or(0, |item| item.quantity);
             let free = maximum.checked_sub(existing).ok_or(Error::InvalidItem)?;
@@ -174,9 +187,8 @@ impl Plan {
 
                 None => {
                     slot.stack = Some(ItemStack {
-                        charge: stack.charge,
-                        item: stack.item.clone(),
                         quantity: amount,
+                        ..stack.clone()
                     });
                 }
             }
@@ -185,7 +197,7 @@ impl Plan {
             touched.push(index as u16);
         }
 
-        if remaining != 0 || inventory.used_slots() > inventory.slots.len() {
+        if remaining != 0 || !inventory.cargo_fits() {
             // Only staged clones changed; the source remains untouched in World.
             return Err(Error::InventoryFull);
         }
@@ -194,6 +206,22 @@ impl Plan {
             self.keys.insert(LockKey::Slot(id, slot));
         }
 
+        Ok(())
+    }
+
+    pub(super) fn spend_one_from(
+        &mut self,
+        world: &World,
+        actor: Id,
+        source: SlotRef,
+        required: &str,
+    ) -> Result<()> {
+        if source.inventory != actor {
+            return Err(Error::AccessDenied);
+        }
+        if self.take(world, source, 1)?.item != required {
+            return Err(Error::InvalidItem);
+        }
         Ok(())
     }
 
@@ -235,18 +263,22 @@ impl Plan {
     pub(super) fn finish(&mut self) -> Result<()> {
         for key in &self.keys {
             if let LockKey::Slot(id, index) = key {
-                let slot = &mut self
+                let slot = self
                     .inventories
                     .get_mut(id)
                     .expect("staged inventory")
                     .1
-                    .slots[usize::from(*index)];
+                    .slot_mut(*index)
+                    .expect("staged slot");
 
                 slot.revision = slot.revision.checked_add(1).ok_or(Error::Overflow)?;
             }
         }
 
         for (_, inventory) in self.inventories.values_mut() {
+            if !inventory.cargo_fits() {
+                return Err(Error::InventoryFull);
+            }
             inventory.revision = inventory.revision.checked_add(1).ok_or(Error::Overflow)?;
         }
 
@@ -269,6 +301,13 @@ impl Plan {
         }
 
         if let Some((object, chunk)) = self.mined {
+            if let Some(anchor) = world
+                .get::<crate::game::world::components::WorldObject>(object)
+                .map(|object| object.placed.id.anchor)
+                && let Some(mut survey) = world.get_resource_mut::<super::radar::RadarSurvey>()
+            {
+                survey.depleted(anchor);
+            }
             world.despawn(object);
             world
                 .entity_mut(chunk)

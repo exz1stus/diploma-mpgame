@@ -18,10 +18,20 @@ pub struct ItemFile {
 pub struct ItemDefinition {
     pub id: String,
     pub display_name: String,
+    #[serde(default)]
+    pub description: String,
+    pub mission_kind: Option<MissionItemKind>,
     pub max_stack: u32,
     pub icon: Option<String>,
     pub fallback_rgba: Rgba,
     pub consume: Option<ConsumeEffect>,
+}
+
+#[derive(Debug, Clone, Copy, Deserialize)]
+pub enum MissionItemKind {
+    Blueprint,
+    ShipComponent,
+    Quest,
 }
 
 #[derive(Debug, Deserialize)]
@@ -91,11 +101,48 @@ pub struct InventoryLayout {
 }
 
 #[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[serde(default, deny_unknown_fields)]
 pub struct Bindings {
+    // Optional shortcut for the extra cargo row. Older configs can still bind it to I.
     pub toggle_inventory: String,
+    pub move_up: String,
+    pub move_left: String,
+    pub move_down: String,
+    pub move_right: String,
     pub interact_or_collect: String,
+    pub swap_oxygen: String,
+    pub recharge_suit: String,
+    pub crafting: String,
+    pub navigation: String,
+    pub backpack: String,
     pub drop_selected: String,
+    pub cancel: String,
+    pub crew: String,
+    pub pause: String,
+    pub slots: [String; 10],
+}
+
+impl Default for Bindings {
+    fn default() -> Self {
+        Self {
+            toggle_inventory: String::new(),
+            move_up: "KeyW".into(),
+            move_left: "KeyA".into(),
+            move_down: "KeyS".into(),
+            move_right: "KeyD".into(),
+            interact_or_collect: "KeyF".into(),
+            swap_oxygen: "KeyQ".into(),
+            recharge_suit: "KeyR".into(),
+            crafting: "KeyC".into(),
+            navigation: "KeyM".into(),
+            backpack: "KeyB".into(),
+            drop_selected: "KeyG".into(),
+            cancel: "KeyX".into(),
+            crew: "Tab".into(),
+            pause: "Escape".into(),
+            slots: std::array::from_fn(|index| format!("Digit{}", (index + 1) % 10)),
+        }
+    }
 }
 
 #[derive(Debug, Deserialize)]

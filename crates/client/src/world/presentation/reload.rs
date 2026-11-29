@@ -12,9 +12,7 @@ use super::{
     shadows::ObjectShadow,
     trails::ObjectTrail,
 };
-use crate::{assets::AssetRoot, world::WorldInfo};
-
-const RELOAD_KEY: KeyCode = KeyCode::F5;
+use crate::{assets::AssetRoot, controls::ASSET_RELOAD_KEY, world::WorldInfo};
 
 /// Re-reads `atlas.ron`, `tiles.ron` and `objects.ron` when F5 is pressed.
 pub fn reload_config_on_key(
@@ -22,7 +20,7 @@ pub fn reload_config_on_key(
     root: Res<AssetRoot>,
     mut config: ResMut<PresentationConfig>,
 ) {
-    if keys.just_pressed(RELOAD_KEY) {
+    if keys.just_pressed(ASSET_RELOAD_KEY) {
         info!("reloading world presentation config");
         *config = PresentationConfig::load(&root);
     }

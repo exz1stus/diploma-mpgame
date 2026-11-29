@@ -30,7 +30,7 @@ impl InventoryService {
             return Ok(());
         }
 
-        if session.open != Some(source.inventory) {
+        if source.slot == shared::inventory::CURSOR_SLOT || session.open != Some(source.inventory) {
             return Err(Error::AccessDenied);
         }
 

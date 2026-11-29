@@ -12,6 +12,7 @@
                 (slot: 0, item: "wood", quantity: 12),
                 (slot: 1, item: "stone", quantity: 8),
                 (slot: 2, item: "healing_herb", quantity: 3),
+                (slot: 3, item: "sulfur", quantity: 8),
             ],
         ),
     ],

@@ -11,6 +11,8 @@ pub enum Access {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ItemStack {
+    #[serde(default)]
+    pub contents: Vec<InventorySlot>,
     pub item: ItemId,
     pub quantity: u32,
     pub charge: u16,
@@ -24,6 +26,11 @@ pub struct InventorySlot {
 
 #[derive(Component, Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Inventory {
+    #[serde(default)]
+    pub cursor: InventorySlot,
+    /// While equipped, the pack's slots form the tail of slots so crafting can spend them.
+    #[serde(default)]
+    pub backpack: Option<ItemStack>,
     pub profile: String,
     pub revision: u64,
     pub access: Access,
@@ -40,16 +47,91 @@ pub struct GroundItem {
     pub stack: ItemStack,
 }
 
+pub const CURSOR_SLOT: u16 = u16::MAX;
+pub const BACKPACK: &str = "field_pack";
+pub const PACK_SLOTS: usize = 6;
+
+impl ItemStack {
+    pub fn beacon_count(&self) -> usize {
+        usize::from(self.item == super::survival::BEACON)
+            + self
+                .contents
+                .iter()
+                .filter_map(|slot| slot.stack.as_ref())
+                .map(Self::beacon_count)
+                .sum::<usize>()
+    }
+
+    pub fn compatible(&self, other: &Self) -> bool {
+        self.item == other.item
+            && self.charge == other.charge
+            && self.item != BACKPACK
+            && self.contents.is_empty()
+            && other.contents.is_empty()
+    }
+}
+
 impl Inventory {
-    /// One beacon owns a single stack and reserves the rest of its cargo footprint.
+    pub fn main_len(&self) -> usize {
+        self.slots.len()
+            - if self.backpack.is_some() {
+                PACK_SLOTS
+            } else {
+                0
+            }
+    }
+
+    pub fn slot(&self, index: u16) -> Option<&InventorySlot> {
+        if index == CURSOR_SLOT {
+            Some(&self.cursor)
+        } else {
+            self.slots.get(usize::from(index))
+        }
+    }
+
+    pub fn slot_mut(&mut self, index: u16) -> Option<&mut InventorySlot> {
+        if index == CURSOR_SLOT {
+            Some(&mut self.cursor)
+        } else {
+            self.slots.get_mut(usize::from(index))
+        }
+    }
+
+    pub fn remove_pack(&mut self) -> Option<ItemStack> {
+        let start = self.main_len();
+        let mut pack = self.backpack.take()?;
+        pack.contents = self.slots.split_off(start);
+        Some(pack)
+    }
+
+    pub fn beacon_footprint(&self) -> usize {
+        (2 * self.main_len()).div_ceil(3)
+    }
+
+    /// The main compartment pays the full footprint even while the beacon is in a pack
+    /// or on the cursor. Only a beacon physically in a main slot supplies its own anchor.
     pub fn reserved_slots(&self) -> usize {
-        let extra = (2 * self.slots.len()).div_ceil(3).saturating_sub(1);
-        self.slots
+        let beacons: usize = self
+            .slots
+            .iter()
+            .filter_map(|s| s.stack.as_ref())
+            .chain(self.cursor.stack.as_ref())
+            .map(ItemStack::beacon_count)
+            .sum();
+        let anchors = self.slots[..self.main_len()]
             .iter()
             .filter_map(|s| s.stack.as_ref())
             .filter(|s| s.item == super::survival::BEACON)
-            .count()
-            * extra
+            .count();
+        beacons * self.beacon_footprint() - anchors
+    }
+
+    pub fn cargo_fits(&self) -> bool {
+        self.reserved_slots()
+            <= self.slots[..self.main_len()]
+                .iter()
+                .filter(|s| s.stack.is_none())
+                .count()
     }
 
     pub fn used_slots(&self) -> usize {
@@ -57,9 +139,9 @@ impl Inventory {
     }
 
     pub fn cargo_reserved(&self, index: usize) -> bool {
-        self.slots[index].stack.is_none()
-            && self.reserved_slots() > 0
-            && self.slots[index..]
+        index < self.main_len()
+            && self.slots[index].stack.is_none()
+            && self.slots[index..self.main_len()]
                 .iter()
                 .filter(|s| s.stack.is_none())
                 .count()

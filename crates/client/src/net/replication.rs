@@ -86,7 +86,7 @@ pub fn process_server_message(
                 registry,
             );
         }
-        ServerMessages::Pong(_) => {}
+        ServerMessages::Pong(_) | ServerMessages::WorldTime(_) => {}
         ServerMessages::NetworkCommandError(error) => {
             warn!("Server rejected network command: {error:?}");
         }

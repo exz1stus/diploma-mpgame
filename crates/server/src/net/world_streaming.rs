@@ -24,10 +24,12 @@ use bevy_renet::{
 };
 use shared::{
     components::Ownership,
+    inventory::survival::ResourceContact,
     world::{ChunkObject, ChunkSnapshot, WORLD_CHANNEL, WorldMessage, encode},
 };
 use worldgen::ChunkPos;
 
+use crate::game::inventory::{expedition::Expedition, radar::RadarSurvey};
 use crate::game::world::{
     WorldGenerator,
     components::{Chunk, ChunkContents, ChunkTiles, WorldObject, WorldObserver},
@@ -76,11 +78,13 @@ impl Default for WorldStreamConfig {
 pub(crate) struct EncodedChunk {
     bytes: Bytes,
     version: u64,
+    radar_contacts: Vec<ResourceContact>,
 }
 
 #[derive(Default)]
 struct ClientStream {
     initialized: bool,
+    surveyed_scan: u8,
     /// Chunks the client currently has.
     sent: HashMap<ChunkPos, u64>,
 }
@@ -94,6 +98,7 @@ fn encode_chunks(
     mut commands: Commands,
     chunks: Query<(Entity, &Chunk, &ChunkTiles, Option<&ChunkContents>), Without<EncodedChunk>>,
     objects: Query<&WorldObject>,
+    generator: Res<WorldGenerator>,
     mut version: Local<u64>,
 ) {
     for (entity, chunk, tiles, contents) in &chunks {
@@ -106,6 +111,11 @@ fn encode_chunks(
                 anchor: object.placed.id.anchor,
                 footprint: object.placed.footprint,
             })
+            .collect::<Vec<_>>();
+        let kinds = generator.object_placer().objects();
+        let radar_contacts = objects
+            .iter()
+            .filter_map(|object| RadarSurvey::contact(&kinds.get(object.kind)?.name, object))
             .collect();
         let message = WorldMessage::ChunkLoad(ChunkSnapshot {
             pos: chunk.pos,
@@ -117,6 +127,7 @@ fn encode_chunks(
         commands.entity(entity).insert(EncodedChunk {
             bytes: Bytes::from(encode(&message)),
             version: *version,
+            radar_contacts,
         });
     }
 }
@@ -130,6 +141,8 @@ fn stream_chunks(
     encoded: Query<&EncodedChunk>,
     mut streams: ResMut<WorldStreams>,
     mut server: ResMut<RenetServer>,
+    mission: Option<Res<Expedition>>,
+    mut survey: Option<ResMut<RadarSurvey>>,
 ) {
     let chunk_size = generator.config().chunk_size;
     let interest: HashMap<ClientId, (ChunkPos, u32)> = observers
@@ -145,6 +158,7 @@ fn stream_chunks(
         })
         .collect();
 
+    let scan = mission.as_ref().map_or(0, |view| view.scan);
     for client in clients.ready_clients() {
         let stream = streams.clients.entry(client).or_default();
         if !stream.initialized {
@@ -169,6 +183,20 @@ fn stream_chunks(
             keep
         });
 
+        if scan > stream.surveyed_scan {
+            if let Some(survey) = survey.as_deref_mut() {
+                for (&pos, &sent_version) in &stream.sent {
+                    if let Some(entity) = streamer.loaded(pos)
+                        && let Ok(chunk) = encoded.get(entity)
+                        && chunk.version == sent_version
+                    {
+                        survey.observe(scan, &chunk.radar_contacts);
+                    }
+                }
+            }
+            stream.surveyed_scan = scan;
+        }
+
         let mut missing: Vec<_> = square(center, distance + 1)
             .filter(|pos| chebyshev(*pos, center) <= distance || stream.sent.contains_key(pos))
             .filter_map(|pos| {
@@ -190,6 +218,11 @@ fn stream_chunks(
             }
             server.send_message(client, WORLD_CHANNEL, bytes.clone());
             stream.sent.insert(pos, chunk.version);
+            if scan > 0
+                && let Some(survey) = survey.as_deref_mut()
+            {
+                survey.observe(scan, &chunk.radar_contacts);
+            }
             budget = budget.saturating_sub(bytes.len());
         }
     }

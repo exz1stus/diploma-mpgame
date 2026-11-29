@@ -15,6 +15,7 @@ pub type NetworkComponentId = u16;
 #[derive(Serialize, Deserialize, Debug, Clone)]
 pub struct WorldSnapshot {
     pub tickrate: u32,
+    pub time: crate::world_time::TimeOfDay,
     pub entities: Vec<EntitySnapshot>,
 }
 

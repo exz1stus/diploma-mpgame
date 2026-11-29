@@ -282,6 +282,7 @@ fn handle_connection(
                 ServerMessages::InitiateClientState {
                     client_id,
                     world: WorldSnapshot {
+                        time: shared::world_time::TimeOfDay::new(240, 120),
                         tickrate: TICKRATE,
                         entities: world_entities,
                     },

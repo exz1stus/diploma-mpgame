@@ -80,6 +80,7 @@ pub(super) fn mine(
             config,
             Destination::Auto(actor),
             ItemStack {
+                contents: Vec::new(),
                 item: item.clone(),
                 quantity: *quantity,
                 charge: 0,

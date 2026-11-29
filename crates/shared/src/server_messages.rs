@@ -27,6 +27,7 @@ pub enum ServerMessages {
     NetworkCommandError(CommandError),
 
     Inventory(crate::inventory::InventoryPacket),
+    WorldTime(crate::world_time::TimeOfDay),
 }
 
 #[derive(Debug, Serialize, Deserialize, Clone)]

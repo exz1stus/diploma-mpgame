@@ -1,6 +1,8 @@
 use bevy::app::App;
 
-use crate::components::{EntityKind, Health, NetworkPhysicsState, Ownership, Player};
+use crate::components::{
+    CrewTelemetry, EntityKind, Health, NetworkPhysicsState, Ownership, Player,
+};
 use crate::inventory::{Chest, GroundItem};
 use crate::replication::ReplicatedComponentAppExt;
 use crate::role::NetworkRole;
@@ -15,6 +17,7 @@ pub mod role;
 pub mod server_messages;
 pub mod snapshots;
 pub mod world;
+pub mod world_time;
 
 pub fn register_components(app: &mut App) {
     app.add_replicated::<NetworkPhysicsState>()
@@ -27,6 +30,7 @@ pub fn register_components(app: &mut App) {
     app.add_replicated::<EntityKind>().reliable();
     app.add_replicated::<Chest>().reliable();
     app.add_replicated::<GroundItem>().reliable();
+    app.add_replicated::<CrewTelemetry>().reliable();
 }
 
 pub fn app_init(role: NetworkRole) -> App {

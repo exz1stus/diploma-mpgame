@@ -6,7 +6,7 @@ edition = "2024"
 [dependencies]
 bevy_egui = "0.42"
 egui_plot = "0.37"
-bevy = { workspace = true, features = ["2d"] }
+bevy = { workspace = true, features = ["2d", "custom_cursor"] }
 bevy_renet.workspace = true
 postcard.workspace = true
 serde.workspace = true

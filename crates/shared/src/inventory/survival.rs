@@ -252,11 +252,31 @@ pub struct LifeSupport {
     pub last_rescue: Option<[i32; 2]>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ThermalRisk {
+    Safe,
+    Cold,
+    Severe,
+}
+
 impl LifeSupport {
+    /// Matches the server's exposure damage thresholds. A depleted powered suit
+    /// still insulates against ordinary cold.
+    pub fn thermal_risk(&self) -> ThermalRisk {
+        let temp = self.temperature_celsius;
+        match &self.suit {
+            Some(suit) if suit.item == SUITS[1] && suit.charge > 0 => ThermalRisk::Safe,
+            _ if temp <= -40.0 => ThermalRisk::Severe,
+            None if temp <= -12.0 => ThermalRisk::Cold,
+            _ => ThermalRisk::Safe,
+        }
+    }
+
     pub fn new(rules: &ExpeditionRules, temperature_celsius: f64) -> Self {
         Self {
             temperature_celsius,
             tank: ItemStack {
+                contents: Vec::new(),
                 item: TANKS[0].into(),
                 quantity: 1,
                 charge: rules.capacity(TANKS[0]),
@@ -276,6 +296,9 @@ pub enum ExpeditionAction {
     Fabricate(u16),
     Equip(SlotRef),
     ChargeSuit,
+    RemoveSuit { expected_revision: u64 },
+    FuelFrom(SlotRef),
+    ChargeSuitFrom(SlotRef),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -283,6 +306,32 @@ pub struct SiteContact {
     pub id: u16,
     pub position: [i32; 2],
     pub remaining: u16,
+}
+
+pub const RADAR_SCAN_COST: u16 = 10;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum RadarResource {
+    Iron,
+    Cryo,
+}
+
+impl RadarResource {
+    pub fn minimum_scan(self) -> u8 {
+        match self {
+            Self::Iron => 1,
+            Self::Cryo => 3,
+        }
+    }
+}
+
+/// A previously surveyed deposit. Its world position remains available after streaming unloads.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ResourceContact {
+    pub anchor: crate::world::TilePos,
+    pub position: [i32; 2],
+    pub resource: RadarResource,
+    pub depleted: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -293,15 +342,39 @@ pub struct ExpeditionView {
     pub fuel: u32,
     pub battery: u16,
     pub powered: bool,
-    pub seconds_to_phase: u16,
     pub scan: u8,
     pub fragments: u8,
     pub scan_limit: u8,
     pub sos: bool,
+    pub t2_built: bool,
+    pub insulated_suit_built: bool,
     pub t3_built: bool,
+    pub beacon_recovered: bool,
     pub polar_scan: bool,
     pub final_suit_built: bool,
     pub contacts: Vec<SiteContact>,
+    #[serde(with = "resource_contacts")]
+    pub resource_contacts: std::sync::Arc<[ResourceContact]>,
+}
+
+// Transport an ordinary sequence, sharing unchanged survey snapshots within the server.
+mod resource_contacts {
+    use super::ResourceContact;
+    use serde::{Deserialize, Deserializer, Serialize, Serializer};
+    use std::sync::Arc;
+
+    pub(super) fn serialize<S: Serializer>(
+        contacts: &[ResourceContact],
+        serializer: S,
+    ) -> Result<S::Ok, S::Error> {
+        contacts.serialize(serializer)
+    }
+
+    pub(super) fn deserialize<'de, D: Deserializer<'de>>(
+        deserializer: D,
+    ) -> Result<Arc<[ResourceContact]>, D::Error> {
+        Vec::deserialize(deserializer).map(Arc::from)
+    }
 }
 
 pub fn oxygen_drain(tank: &str, celsius: f64) -> u16 {
@@ -309,5 +382,34 @@ pub fn oxygen_drain(tank: &str, celsius: f64) -> u16 {
         ("tank_t1", true) => 24,
         ("tank_t2", true) => 16,
         _ => OXYGEN_SECOND,
+    }
+}
+
+#[cfg(test)]
+mod thermal_tests {
+    use super::*;
+
+    #[test]
+    fn only_unmitigated_danger_drives_thermal_risk() {
+        let config = crate::inventory::InventoryConfig::load().unwrap();
+        let mut gear = LifeSupport::new(&config.expedition, -17.0);
+        assert_eq!(gear.thermal_risk(), ThermalRisk::Cold);
+        gear.suit = Some(ItemStack {
+            item: SUITS[0].into(),
+            quantity: 1,
+            charge: 0,
+            contents: vec![],
+        });
+        assert_eq!(gear.thermal_risk(), ThermalRisk::Safe);
+        gear.temperature_celsius = -41.0;
+        assert_eq!(gear.thermal_risk(), ThermalRisk::Severe);
+        let suit = gear.suit.as_mut().unwrap();
+        suit.item = SUITS[1].into();
+        suit.charge = 1;
+        assert_eq!(gear.thermal_risk(), ThermalRisk::Safe);
+        gear.suit.as_mut().unwrap().charge = 0;
+        assert_eq!(gear.thermal_risk(), ThermalRisk::Severe);
+        gear.temperature_celsius = 18.0;
+        assert_eq!(gear.thermal_risk(), ThermalRisk::Safe);
     }
 }

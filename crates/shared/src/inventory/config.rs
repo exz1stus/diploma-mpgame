@@ -67,6 +67,10 @@ impl InventoryConfig {
                 return Err("invalid item definition".into());
             }
 
+            if item.id == super::BACKPACK && item.max_stack != 1 {
+                return Err("field packs must be individually stored".into());
+            }
+
             if let Some(definitions::ConsumeEffect::Heal { amount }) = item.consume.as_ref()
                 && *amount == 0
             {
@@ -81,7 +85,10 @@ impl InventoryConfig {
         let mut profiles = BTreeMap::new();
 
         for profile in inventories.profiles {
-            if profile.id.trim().is_empty() || profile.slots == 0 {
+            if usize::from(profile.slots) + super::PACK_SLOTS > usize::from(super::CURSOR_SLOT)
+                || profile.id.trim().is_empty()
+                || profile.slots == 0
+            {
                 return Err("invalid inventory profile".into());
             }
 
@@ -176,6 +183,8 @@ impl InventoryConfig {
         };
 
         Inventory {
+            cursor: InventorySlot::default(),
+            backpack: None,
             profile: profile.to_owned(),
             revision: 0,
             access,

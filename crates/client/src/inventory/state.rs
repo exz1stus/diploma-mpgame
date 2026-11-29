@@ -18,32 +18,62 @@ pub(crate) struct InventoryClient {
     pub(super) serial: u64,
     pub(super) counter: u64,
 
-    pub visible: bool,
-    pub(super) mission_tab: bool,
+    pub(super) expanded: bool,
+    pub(super) backpack_collapsed: bool,
+    pub(super) stow_cursor: bool,
+    pub(super) station: Option<Station>,
+    pub(super) recipe: Option<usize>,
+    pub(super) prompt: Option<Prompt>,
     pub(super) position: bevy::math::Vec2,
-    pub(super) waypoint: Option<u16>,
+    pub(super) radar: super::radar::RadarState,
+    pub(super) notices: super::hud::notices::NoticeState,
     pub(super) beacon_signal: Option<bevy::math::Vec2>,
     pub escape_consumed: bool,
+    pub(crate) keyboard_captured: bool,
 
     pub(super) state: InventoryState,
     pub(super) pending: Option<Pending>,
     pub(super) actions: VecDeque<InventoryAction>,
     pub(super) selected: Option<SlotRef>,
     pub(super) quantity: u32,
-    pub(super) recipient: Option<u64>,
     pub(super) error: Option<String>,
-    pub(super) notice: Option<String>,
-    pub(super) search: String,
-    pub(super) filter: ItemFilter,
 }
 
-#[derive(Clone, Copy, Default, PartialEq, Eq)]
-pub(super) enum ItemFilter {
-    #[default]
-    All,
-    Materials,
-    Consumables,
-    Equipment,
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Station {
+    Oxygen,
+    Thermal,
+    Mission,
+    Generator,
+    Radar,
+    Crew,
+}
+
+impl Station {
+    pub(super) fn is_crafting(self) -> bool {
+        matches!(self, Self::Oxygen | Self::Thermal | Self::Mission)
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum Prompt {
+    Mine,
+    Collect,
+    OpenStorage,
+    SearchWreck,
+    Workbench,
+}
+
+impl Prompt {
+    pub(super) fn label(self) -> &'static str {
+        match self {
+            Self::Mine => "Collect resources",
+            Self::Collect => "Pick up cargo",
+            Self::OpenStorage => "Open storage",
+            Self::SearchWreck => "Search wreck",
+            Self::Workbench => "Use workbench",
+        }
+    }
 }
 
 impl InventoryClient {
@@ -75,7 +105,11 @@ impl InventoryClient {
         if packet.serial > self.serial {
             self.serial = packet.serial;
             self.state = packet.state;
-            if self.selected_stack().is_none() {
+            if self
+                .selected
+                .and_then(|source| self.slot_at(source))
+                .is_none()
+            {
                 self.selected = None;
             }
         }
@@ -88,24 +122,24 @@ impl InventoryClient {
 
             if matches_pending {
                 self.pending = None;
-                self.selected = None;
-
-                match receipt.result {
-                    Ok(outcome) => {
-                        self.error = None;
-                        self.notice = if outcome.healed > 0 {
-                            Some(format!("Restored {} health.", outcome.healed))
-                        } else if outcome.moved_quantity > 0 {
-                            Some(format!("Moved {} item(s).", outcome.moved_quantity))
-                        } else {
-                            None
-                        };
-                    }
-                    Err(error) => {
-                        self.error = Some(error_message(error).into());
-                        self.notice = None;
-                    }
+                if let Some((source, stack)) = self
+                    .cursor()
+                    .and_then(|(r, s)| Some((r, s.stack.as_ref()?.quantity)))
+                {
+                    self.selected = Some(source);
+                    self.quantity = stack;
+                } else if self
+                    .selected
+                    .and_then(|source| self.slot_at(source))
+                    .is_none()
+                {
+                    self.selected = None;
                 }
+
+                self.error = receipt
+                    .result
+                    .err()
+                    .map(|error| error_message(error).into());
             }
         }
     }
@@ -114,26 +148,56 @@ impl InventoryClient {
         if self.epoch != 0 && self.pending.is_none() && self.actions.is_empty() {
             self.actions.push_back(action);
             self.error = None;
-            self.notice = None;
         }
+    }
+
+    pub(crate) fn expedition_view(&self) -> Option<&shared::inventory::survival::ExpeditionView> {
+        self.state.expedition.as_deref()
+    }
+
+    pub(super) fn player_view(&self) -> Option<&shared::inventory::InventoryView> {
+        self.state
+            .views
+            .iter()
+            .find(|view| Some(view.id) == self.state.player)
+    }
+
+    pub(super) fn cursor(&self) -> Option<(SlotRef, &shared::inventory::InventorySlot)> {
+        let owner = self.player_view()?;
+        let slot = &owner.inventory.cursor;
+        Some((
+            SlotRef {
+                inventory: owner.id,
+                slot: shared::inventory::CURSOR_SLOT,
+                expected_revision: slot.revision,
+            },
+            slot,
+        ))
     }
 
     pub(super) fn selected_stack(&self) -> Option<(SlotRef, &ItemStack)> {
         let selected = self.selected?;
+        Some((selected, self.stack_at(selected)?))
+    }
 
+    pub(super) fn stack_at(&self, source: SlotRef) -> Option<&ItemStack> {
+        self.slot_at(source)?.stack.as_ref()
+    }
+
+    fn slot_at(&self, selected: SlotRef) -> Option<&shared::inventory::InventorySlot> {
         let view = self
             .state
             .views
             .iter()
             .find(|view| view.id == selected.inventory)?;
 
-        let slot = view.inventory.slots.get(usize::from(selected.slot))?;
+        let slot = view.inventory.slot(selected.slot)?;
 
         if slot.revision != selected.expected_revision {
             return None;
         }
 
-        Some((selected, slot.stack.as_ref()?))
+        Some(slot)
     }
 
     pub(super) fn selected_quantity(&self) -> Option<(SlotRef, u32)> {

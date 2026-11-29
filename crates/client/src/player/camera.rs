@@ -17,9 +17,10 @@ pub fn spawn_camera(mut commands: Commands) {
 pub fn debug_zoom(
     mut wheel: MessageReader<MouseWheel>,
     mut projections: Query<&mut Projection, With<PlayerCamera>>,
+    capture: Res<bevy_egui::input::EguiWantsInput>,
 ) {
     let scroll: f32 = wheel.read().map(|e| e.y).sum();
-    if scroll == 0.0 {
+    if scroll == 0.0 || capture.wants_any_pointer_input() {
         return;
     }
     for mut projection in &mut projections {

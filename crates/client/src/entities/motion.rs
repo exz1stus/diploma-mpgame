@@ -170,6 +170,10 @@ pub fn move_entity_visuals(
             authoritative.position
         };
 
+        if owned.is_none() {
+            local_visual.position = Some(visual_position);
+        }
+
         let local_offset = visual_position - root_position;
 
         visual_transform.translation.x = local_offset.x;

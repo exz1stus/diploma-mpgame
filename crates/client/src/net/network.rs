@@ -104,6 +104,7 @@ pub fn reset_disconnected_client(
     mut remote: ResMut<RemoteWorld>,
     mut simulation: ResMut<NetworkSimulation>,
     mut clock: ResMut<ClientSimulationClock>,
+    mut world_clock: ResMut<crate::world::clock::WorldClock>,
     mut reconciliation: ResMut<ReconciliationStatus>,
     mut collision_proxies: ResMut<RemoteCollisionProxies>,
     mut inventory: ResMut<InventoryClient>,
@@ -116,6 +117,7 @@ pub fn reset_disconnected_client(
         commands.entity(entity).try_despawn();
     }
     clock.reset();
+    *world_clock = crate::world::clock::WorldClock::default();
     *reconciliation = ReconciliationStatus::default();
     for (_, replica) in remote.entities.drain() {
         commands.entity(replica.entity).despawn();
@@ -136,6 +138,7 @@ pub fn release_incoming(
     mut stats: ResMut<NetworkDiagnostics>,
     time: Res<Time<Real>>,
     mut clock: ResMut<ClientSimulationClock>,
+    mut world_clock: ResMut<crate::world::clock::WorldClock>,
     timing: Res<TimeSyncEstimates>,
     fixed_time: Res<Time<Fixed>>,
 ) {
@@ -161,6 +164,18 @@ pub fn release_incoming(
                 timing.outbound_transport_secs + outgoing_queue_secs + scheduling_allowance_secs,
                 timing.jitter_margin_ticks,
             );
+        }
+
+        let sample_age = timing.inbound_transport_secs + (now - item.received_at_s).max(0.);
+        match &item.message.payload {
+            ServerMessages::InitiateClientState { world, .. } if world.tickrate > 0 => {
+                *world_clock = Default::default();
+                world_clock.receive(world.time, item.message.tick, now, sample_age);
+            }
+            ServerMessages::WorldTime(sample) if client_state.initiated => {
+                world_clock.receive(*sample, item.message.tick, now, sample_age);
+            }
+            _ => {}
         }
 
         stats.add_received(item.message.clone(), now);

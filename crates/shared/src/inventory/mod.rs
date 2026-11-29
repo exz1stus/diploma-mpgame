@@ -7,7 +7,10 @@ mod fixtures;
 mod protocol;
 pub mod survival;
 
-pub use components::{Access, Chest, GroundItem, Inventory, InventorySlot, ItemStack};
+pub use components::{
+    Access, BACKPACK, CURSOR_SLOT, Chest, GroundItem, Inventory, InventorySlot, ItemStack,
+    PACK_SLOTS,
+};
 pub use config::InventoryConfig;
 pub use protocol::{
     Destination, InventoryAction, InventoryCommand, InventoryError, InventoryOutcome,

@@ -62,6 +62,7 @@ impl MessageEvent {
                 ServerMessages::ComponentRemove { .. } => "Component remove",
                 ServerMessages::NetworkCommandError(_) => "Network command error",
                 ServerMessages::Inventory(_) => "Inventory",
+                ServerMessages::WorldTime(_) => "World time",
             },
         }
     }
@@ -111,6 +112,9 @@ impl MessageEvent {
                 }
                 ServerMessages::NetworkCommandError(error) => {
                     format!("error: {error:?}")
+                }
+                ServerMessages::WorldTime(time) => {
+                    format!("server seconds {} · {}×", time.elapsed, time.rate)
                 }
                 ServerMessages::Inventory(packet) => format!(
                     "epoch: {}\nserial: {}\nviews: {}\nreceipt: {:?}",

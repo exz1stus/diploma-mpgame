@@ -100,6 +100,6 @@ impl TemperatureModel {
 
     /// Cosine of the solar zenith angle; 0 at night.
     fn sun_exposure(&self, normalized_time: f64, pos: GeoPosition, planet: &PlanetParams) -> f64 {
-        SunPosition::at(normalized_time, pos, planet).up.max(0.0)
+        SunPosition::at(normalized_time, pos, planet).exposure()
     }
 }

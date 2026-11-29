@@ -407,17 +407,22 @@ fn find_local_player(world: &mut World) -> Option<Entity> {
 fn read_movement_input(world: &World) -> (i8, i8) {
     if !world.resource::<MenuState>().in_game()
         || world
+            .resource::<crate::inventory::InventoryClient>()
+            .keyboard_captured
+        || world
             .resource::<bevy_egui::input::EguiWantsInput>()
-            .wants_any_keyboard_input()
+            .is_using_pointer()
     {
         return (0, 0);
     }
+    use crate::controls::{Action, GameplayBindings};
     let keys = world.resource::<ButtonInput<KeyCode>>();
-
-    let x = i8::from(keys.pressed(KeyCode::KeyD)) - i8::from(keys.pressed(KeyCode::KeyA));
-
-    let y = i8::from(keys.pressed(KeyCode::KeyW)) - i8::from(keys.pressed(KeyCode::KeyS));
-
+    let bindings = world.resource::<GameplayBindings>();
+    let axis = |positive, negative| {
+        i8::from(bindings.pressed(keys, positive)) - i8::from(bindings.pressed(keys, negative))
+    };
+    let x = axis(Action::MoveRight, Action::MoveLeft);
+    let y = axis(Action::MoveUp, Action::MoveDown);
     (x, y)
 }
 

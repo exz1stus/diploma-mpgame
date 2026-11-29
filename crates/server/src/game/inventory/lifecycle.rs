@@ -20,7 +20,7 @@ impl InventoryService {
             return Ok(());
         }
 
-        let Some(inventory) = world.get::<Inventory>(entity).cloned() else {
+        let Some(mut inventory) = world.get::<Inventory>(entity).cloned() else {
             world.despawn(entity);
             return Ok(());
         };
@@ -30,6 +30,7 @@ impl InventoryService {
             .ok_or(Error::NotFound)?
             .id;
 
+        let pack = inventory.remove_pack();
         let stacks: Vec<_> = inventory
             .slots
             .iter()
@@ -42,6 +43,8 @@ impl InventoryService {
             .map(|(slot, _)| LockKey::Slot(id, *slot))
             .collect();
         let mut cargo: Vec<_> = stacks.into_iter().map(|(_, stack)| stack).collect();
+        cargo.extend(pack);
+        cargo.extend(inventory.cursor.stack);
         if let Some(gear) = world.get::<shared::inventory::survival::LifeSupport>(entity) {
             cargo.push(gear.tank.clone());
             cargo.extend(gear.suit.clone());

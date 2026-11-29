@@ -11,6 +11,7 @@ use shared::{
 
 pub(crate) fn build_world_snapshot(
     tickrate: u32,
+    time: shared::world_time::TimeOfDay,
     entities: &Query<EntityRef, (With<NetworkIdentity>, Without<IsResource>)>,
     registry: &ReplicationRegistry,
 ) -> WorldSnapshot {
@@ -21,6 +22,7 @@ pub(crate) fn build_world_snapshot(
 
     WorldSnapshot {
         tickrate,
+        time,
         entities: snapshots,
     }
 }

@@ -270,5 +270,6 @@ impl Session {
         *world.resource_mut::<ReconciliationStatus>() = ReconciliationStatus::default();
         *world.resource_mut::<NetworkDiagnostics>() = NetworkDiagnostics::default();
         *world.resource_mut::<InventoryClient>() = InventoryClient::default();
+        *world.resource_mut::<crate::world::clock::WorldClock>() = Default::default();
     }
 }

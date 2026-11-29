@@ -7,8 +7,11 @@ use bevy::window::{MonitorSelection, PrimaryWindow, WindowMode};
 use bevy_egui::{EguiContexts, egui};
 
 use super::state::{MenuState, Screen};
-use crate::net::session::SessionIntent;
 use crate::ui::theme::{CREAM, ERROR, INK, PANEL, action, paint_backdrop};
+use crate::{
+    controls::{Action, GameplayBindings},
+    net::session::SessionIntent,
+};
 
 const GAME_TITLE: &str = "WORLD PROTOTYPE";
 
@@ -17,6 +20,7 @@ type PrimaryWindows<'w, 's> = Query<'w, 's, &'static mut Window, With<PrimaryWin
 pub fn menu_ui(
     mut contexts: EguiContexts,
     mut menu: ResMut<MenuState>,
+    bindings: Res<GameplayBindings>,
     mut windows: PrimaryWindows,
 ) -> Result {
     if menu.in_game() {
@@ -45,7 +49,7 @@ pub fn menu_ui(
                     .show(ui, |ui| {
                         ui.set_width(ui.available_width());
                         title(ui);
-                        show_screen(ui, &mut menu, &mut windows);
+                        show_screen(ui, &mut menu, &mut windows, &bindings);
                         show_error(ui, &menu);
                     });
             });
@@ -64,14 +68,19 @@ fn title(ui: &mut egui::Ui) {
     ui.add_space(20.0);
 }
 
-fn show_screen(ui: &mut egui::Ui, menu: &mut MenuState, windows: &mut PrimaryWindows) {
+fn show_screen(
+    ui: &mut egui::Ui,
+    menu: &mut MenuState,
+    windows: &mut PrimaryWindows,
+    bindings: &GameplayBindings,
+) {
     match menu.screen {
         Screen::Main => main_screen(ui, menu),
         Screen::Join => join_screen(ui, menu),
         Screen::Host => host_screen(ui, menu),
         Screen::Connecting => connecting_screen(ui, menu),
         Screen::Pause => pause_screen(ui, menu),
-        Screen::Options => options_screen(ui, menu, windows),
+        Screen::Options => options_screen(ui, menu, windows, bindings),
         Screen::ConfirmLeave => confirm_leave_screen(ui, menu),
         Screen::ConfirmQuit => confirm_quit_screen(ui, menu),
         Screen::Error => error_screen(ui, menu),
@@ -185,7 +194,12 @@ fn pause_screen(ui: &mut egui::Ui, menu: &mut MenuState) {
     }
 }
 
-fn options_screen(ui: &mut egui::Ui, menu: &mut MenuState, windows: &mut PrimaryWindows) {
+fn options_screen(
+    ui: &mut egui::Ui,
+    menu: &mut MenuState,
+    windows: &mut PrimaryWindows,
+    bindings: &GameplayBindings,
+) {
     ui.heading("Options");
 
     if let Ok(mut window) = windows.single_mut() {
@@ -193,7 +207,39 @@ fn options_screen(ui: &mut egui::Ui, menu: &mut MenuState, windows: &mut Primary
     }
     ui.checkbox(&mut menu.show_diagnostics, "Network diagnostics");
     ui.add_space(16.0);
-    ui.label("WASD: move · I: inventory · E: interact · Escape: menu");
+    ui.strong("Gameplay controls");
+    let keys = |actions: &[Action]| {
+        actions
+            .iter()
+            .filter_map(|&action| bindings.label(action))
+            .collect::<Vec<_>>()
+            .join(" / ")
+    };
+    for (actions, title) in [
+        (
+            &[
+                Action::MoveUp,
+                Action::MoveLeft,
+                Action::MoveDown,
+                Action::MoveRight,
+            ][..],
+            "Move",
+        ),
+        (&[Action::Interact], "Interact"),
+        (&[Action::SwapOxygen], "Swap oxygen tank"),
+        (&[Action::RechargeSuit], "Recharge thermal suit"),
+        (&[Action::Crafting], "Crafting"),
+        (&[Action::Navigation], "Map and navigation"),
+        (&[Action::Backpack], "Toggle backpack"),
+        (&[Action::Drop], "Drop item"),
+        (&[Action::Cancel], "Cancel interaction"),
+        (&[Action::Crew], "Crew and expedition"),
+        (&[Action::Pause], "Close interface or pause"),
+    ] {
+        ui.label(format!("{}  ·  {title}", keys(actions)));
+    }
+    let slots = std::array::from_fn::<_, 10, _>(|index| Action::Slot(index as u8));
+    ui.label(format!("{}  ·  Select slots 1–10", keys(&slots)));
     ui.add_space(16.0);
 
     if action(ui, "BACK") {

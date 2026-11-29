@@ -13,8 +13,8 @@ use bevy_renet::renet::ClientId;
 use shared::{
     components::Health,
     inventory::{
-        Destination, GroundItem, InventoryAction, InventoryError as Error,
-        InventoryOutcome as Outcome, ItemStack, definitions::ConsumeEffect,
+        BACKPACK, CURSOR_SLOT, Destination, GroundItem, InventoryAction, InventoryError as Error,
+        InventoryOutcome as Outcome, ItemStack, PACK_SLOTS, definitions::ConsumeEffect,
     },
 };
 
@@ -77,9 +77,8 @@ impl InventoryService {
                 }
 
                 let moved = ItemStack {
-                    charge: item.stack.charge,
-                    item: item.stack.item.clone(),
                     quantity: *quantity,
+                    ..item.stack.clone()
                 };
 
                 plan.put(world, &self.config, Destination::Auto(actor_id), moved)?;
@@ -144,7 +143,9 @@ impl InventoryService {
                     if source.inventory == target.inventory && source.slot == target.slot {
                         return Err(Error::AccessDenied);
                     }
-                } else if destination.inventory() == source.inventory {
+                } else if destination.inventory() == source.inventory
+                    && !(source.inventory == actor_id && source.slot == CURSOR_SLOT)
+                {
                     return Err(Error::AccessDenied);
                 }
 
@@ -153,6 +154,148 @@ impl InventoryService {
                 plan.outcome.moved_quantity = *quantity;
             }
 
+            InventoryAction::ClickSlot {
+                target,
+                cursor_revision,
+                split,
+            } => {
+                self.check_source(world, session, actor_id, origin, *target)?;
+                if target.slot == CURSOR_SLOT {
+                    return Err(Error::AccessDenied);
+                }
+                let inventory = plan.inventory(world, target.inventory)?;
+                let slot = inventory.slot(target.slot).ok_or(Error::NotFound)?;
+                if slot.revision != target.expected_revision {
+                    return Err(Error::StaleSlot);
+                }
+                let clicked = slot.stack.clone();
+                let cursor = &mut plan.inventory(world, actor_id)?.cursor;
+                if cursor.revision != *cursor_revision {
+                    return Err(Error::StaleSlot);
+                }
+                let held = cursor.stack.take();
+                let next = match held {
+                    None => {
+                        let stack = clicked.ok_or(Error::NotFound)?;
+                        let quantity = if *split {
+                            stack.quantity.div_ceil(2)
+                        } else {
+                            stack.quantity
+                        };
+                        self.check_quantity(quantity)?;
+                        plan.outcome.moved_quantity = quantity;
+                        Some(plan.take(world, *target, quantity)?)
+                    }
+                    Some(mut held) => {
+                        self.check_quantity(held.quantity)?;
+                        let mut displaced = None;
+                        let quantity = match clicked {
+                            Some(other) if held.compatible(&other) => {
+                                let max = self
+                                    .config
+                                    .items
+                                    .get(&held.item)
+                                    .ok_or(Error::InvalidItem)?
+                                    .max_stack;
+                                held.quantity.min(max.saturating_sub(other.quantity))
+                            }
+                            Some(other) => {
+                                self.check_quantity(other.quantity)?;
+                                displaced = Some(plan.take(world, *target, other.quantity)?);
+                                held.quantity
+                            }
+                            None => held.quantity,
+                        };
+                        if quantity == 0 {
+                            return Err(Error::InventoryFull);
+                        }
+                        plan.put(
+                            world,
+                            &self.config,
+                            Destination::Slot(*target),
+                            ItemStack {
+                                quantity,
+                                ..held.clone()
+                            },
+                        )?;
+                        held.quantity -= quantity;
+                        plan.outcome.moved_quantity = quantity;
+                        if held.quantity > 0 {
+                            Some(held)
+                        } else {
+                            displaced
+                        }
+                    }
+                };
+                plan.inventory(world, actor_id)?.cursor.stack = next;
+                plan.keys.insert(LockKey::Slot(actor_id, CURSOR_SLOT));
+            }
+            InventoryAction::EquipPack { source } => {
+                if source.inventory != actor_id {
+                    return Err(Error::AccessDenied);
+                }
+                let mut pack = plan.take(world, *source, 1)?;
+                let inventory = plan.inventory(world, actor_id)?;
+                if pack.item != BACKPACK {
+                    return Err(Error::InvalidItem);
+                }
+                let revision = inventory.revision.checked_add(1).ok_or(Error::Overflow)?;
+                if pack.contents.is_empty() {
+                    pack.contents.resize_with(PACK_SLOTS, Default::default);
+                }
+                if pack.contents.len() != PACK_SLOTS {
+                    return Err(Error::InvalidItem);
+                }
+                for slot in &mut pack.contents {
+                    slot.revision = revision;
+                }
+                let previous = inventory.remove_pack();
+                inventory.slots.append(&mut pack.contents);
+                inventory.backpack = Some(pack);
+                if let Some(previous) = previous {
+                    if source.slot == CURSOR_SLOT {
+                        inventory.cursor.stack = Some(previous);
+                    } else {
+                        plan.put(world, &self.config, Destination::Slot(*source), previous)?;
+                    }
+                }
+            }
+            InventoryAction::RemovePack { expected_revision } => {
+                let inventory = plan.inventory(world, actor_id)?;
+                if inventory.revision != *expected_revision {
+                    return Err(Error::StaleSlot);
+                }
+                if inventory.cursor.stack.is_some() {
+                    return Err(Error::InventoryFull);
+                }
+                inventory.cursor.stack = Some(inventory.remove_pack().ok_or(Error::NotFound)?);
+                plan.keys.insert(LockKey::Slot(actor_id, CURSOR_SLOT));
+            }
+            InventoryAction::TransferPackSection { source, quantity } => {
+                if source.inventory != actor_id || source.slot == CURSOR_SLOT {
+                    return Err(Error::AccessDenied);
+                }
+                self.check_quantity(*quantity)?;
+                let inventory = plan.inventory(world, actor_id)?;
+                if inventory.backpack.is_none() {
+                    return Err(Error::NotFound);
+                }
+                let main = inventory.main_len();
+                let range = if usize::from(source.slot) < main {
+                    main..inventory.slots.len()
+                } else {
+                    0..main
+                };
+                let stack = plan.take(world, *source, *quantity)?;
+                plan.put_in_range(
+                    world,
+                    &self.config,
+                    Destination::Auto(actor_id),
+                    stack,
+                    range,
+                )?;
+                plan.outcome.moved_quantity = *quantity;
+            }
             InventoryAction::ConsumeItem { source } => {
                 if source.inventory != actor_id {
                     return Err(Error::AccessDenied);

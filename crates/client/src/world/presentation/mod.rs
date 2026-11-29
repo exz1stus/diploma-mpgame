@@ -19,6 +19,7 @@ mod catalog;
 mod chunk_mesh;
 mod chunks;
 mod config;
+mod environment;
 mod layers;
 mod material;
 mod objects;
@@ -57,6 +58,7 @@ pub enum PresentationSet {
 
 impl Plugin for WorldPresentationPlugin {
     fn build(&self, app: &mut App) {
+        app.add_plugins(environment::plugin);
         embedded_asset!(app, "terrain.wgsl");
         embedded_asset!(app, "shadow.wgsl");
         let config = PresentationConfig::load(&app.world_mut().get_resource_or_init::<AssetRoot>());

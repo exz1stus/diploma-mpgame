@@ -9,7 +9,12 @@ use bevy_ecs::{
     query::With,
     system::{Commands, Query, Res},
 };
-use shared::components::{DisconnectPolicy, EntityKind, Health, NetworkPhysicsState, Player};
+use shared::{
+    components::{
+        CrewTelemetry, DisconnectPolicy, EntityKind, Health, NetworkPhysicsState, Player,
+    },
+    inventory::survival::LifeSupport,
+};
 
 use crate::{
     game::{inventory::InventoryService, world::WorldObserver},
@@ -54,6 +59,7 @@ fn spawn_player_on_intiated(
     players: Query<(), (With<Player>, With<CurrentMovementInput>)>,
     service: Res<InventoryService>,
     mission: Option<Res<super::inventory::expedition::Expedition>>,
+    time: Res<shared::world_time::TimeOfDay>,
     generator: Res<super::world::WorldGenerator>,
     demo: Option<Res<super::test_scenes::inventory::InventoryDemo>>,
 ) {
@@ -69,20 +75,39 @@ fn spawn_player_on_intiated(
     } else {
         max_health
     };
+    let mut inventory = service.config.inventory("player");
+    if service
+        .config
+        .items
+        .contains_key(shared::inventory::BACKPACK)
+    {
+        inventory.slots[0].stack = Some(shared::inventory::ItemStack {
+            item: shared::inventory::BACKPACK.into(),
+            quantity: 1,
+            charge: 0,
+            contents: Vec::new(),
+        });
+    }
     let mut entity = commands.network_spawn_with_ownership_and_policy(
         event.client_id,
         DisconnectPolicy::Despawn,
-        (
-            new_player_bundle_at(spawn, health),
-            service.config.inventory("player"),
-        ),
+        (new_player_bundle_at(spawn, health), inventory),
     );
     if let Some(mission) = mission {
-        let environment = mission.environment_at(&service.config.expedition, &generator, spawn);
-        entity.insert(shared::inventory::survival::LifeSupport::new(
-            &service.config.expedition,
-            environment.celsius,
-        ));
+        let environment = mission.environment_at(*time, &generator, spawn);
+        let gear = LifeSupport::new(&service.config.expedition, environment.celsius);
+        let telemetry = CrewTelemetry::from_gear(&gear, &service.config.expedition);
+        entity.insert((gear, telemetry));
+    }
+}
+
+pub(super) fn sync_crew_telemetry(
+    service: Res<InventoryService>,
+    mut crew: Query<(&LifeSupport, &mut CrewTelemetry), bevy::prelude::Changed<LifeSupport>>,
+) {
+    use bevy::prelude::DetectChangesMut;
+    for (gear, mut telemetry) in &mut crew {
+        telemetry.set_if_neq(CrewTelemetry::from_gear(gear, &service.config.expedition));
     }
 }
 
@@ -112,5 +137,42 @@ mod tests {
             spawn
         );
         assert_eq!(app.world().get::<Position>(entity).unwrap().0, spawn);
+    }
+    #[test]
+    fn crew_transponder_updates_from_confirmed_gear_without_inventory_contents() {
+        use shared::{
+            components::SuitTelemetry,
+            inventory::{InventoryConfig, ItemStack, survival::SUITS},
+        };
+        let config = InventoryConfig::load().unwrap();
+        let mut gear = LifeSupport::new(&config.expedition, 18.);
+        let baseline = CrewTelemetry::from_gear(&gear, &config.expedition);
+        let mut app = App::new();
+        app.insert_resource(InventoryService::new(config))
+            .add_systems(bevy::app::Update, sync_crew_telemetry);
+        let player = app.world_mut().spawn((gear.clone(), baseline)).id();
+        app.update();
+
+        gear.temperature_celsius = -44.;
+        gear.tank.charge = 240;
+        gear.suit = Some(ItemStack {
+            item: SUITS[1].into(),
+            quantity: 1,
+            charge: 45,
+            contents: vec![],
+        });
+        app.world_mut().entity_mut(player).insert(gear);
+        app.update();
+        let telemetry = *app.world().get::<CrewTelemetry>(player).unwrap();
+        assert_eq!(telemetry.oxygen_seconds, 10);
+        assert_eq!(telemetry.suit, SuitTelemetry::Powered(25));
+        assert!(!telemetry.exposed_to_cold);
+
+        let payload = postcard::to_allocvec(&telemetry).unwrap();
+        assert!(payload.len() <= 8);
+        assert_eq!(
+            postcard::from_bytes::<CrewTelemetry>(&payload).unwrap(),
+            telemetry
+        );
     }
 }

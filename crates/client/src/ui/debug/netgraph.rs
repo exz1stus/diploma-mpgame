@@ -57,6 +57,7 @@ pub fn network_diagnostics_ui(
     mut selected_packet: Local<Option<MessageEvent>>,
     mut zoom: Local<TimelineZoom>,
     menu: Res<MenuState>,
+    #[cfg(debug_assertions)] clock: Res<crate::world::clock::WorldClock>,
 ) -> Result {
     if !menu.in_game() || !menu.show_diagnostics {
         return Ok(());
@@ -64,6 +65,18 @@ pub fn network_diagnostics_ui(
     let context = contexts.ctx_mut()?;
     egui::Window::new("Network diagnostics").show(context, |ui| {
         ui.label(format!("Ping/pong RTT: {} ms", stats.ping_ms));
+        #[cfg(debug_assertions)]
+        if let Some((tick, time)) = clock.authoritative()
+            && let Some(display) = clock.reading()
+        {
+            ui.collapsing("World clock", |ui| {
+                let server = time.reading(time.elapsed as f64);
+                ui.monospace(format!("Server · tick {tick} · day {} {} · {:.2}% · {}s · {}×",
+                    server.day, server.phase.label(), server.progress * 100., time.elapsed, time.rate));
+                ui.monospace(format!("Display · day {} {} · {:.2}%",
+                    display.day, display.phase.label(), display.progress * 100.));
+            });
+        }
         if ui
             .button(if stats.capture_paused {
                 "Resume capture"

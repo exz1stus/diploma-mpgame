@@ -117,10 +117,15 @@ impl InventoryService {
             expedition: world
                 .get_resource::<super::expedition::Expedition>()
                 .and_then(|mission| {
-                    Some(Box::new(mission.view(
+                    let mut view = mission.view(
                         &self.config.expedition,
+                        *world.resource::<shared::world_time::TimeOfDay>(),
                         world.get::<shared::inventory::survival::LifeSupport>(player)?,
-                    )))
+                    );
+                    if let Some(survey) = world.get_resource::<super::radar::RadarSurvey>() {
+                        view.resource_contacts = survey.contacts();
+                    }
+                    Some(Box::new(view))
                 }),
             health: world.get::<Health>(player).map(|health| health.0),
             views,

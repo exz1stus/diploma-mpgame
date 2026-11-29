@@ -4,6 +4,7 @@ pub(crate) mod inventory;
 mod player;
 pub(crate) mod test_scenes;
 pub(crate) mod world;
+mod world_time;
 
 pub(crate) fn plugin(app: &mut App) {
     app.add_plugins(inventory::InventoryPlugin);
@@ -16,5 +17,5 @@ pub(crate) fn plugin(app: &mut App) {
             .world_size_chunks
     });
     world::install_world(app, map_size.map(u32::from));
-    app.add_plugins((scene, player::plugin));
+    app.add_plugins((scene, player::plugin, world_time::plugin));
 }

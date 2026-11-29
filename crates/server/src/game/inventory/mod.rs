@@ -7,6 +7,7 @@ mod lifecycle;
 mod locks;
 mod mining;
 mod network;
+pub(crate) mod radar;
 mod sessions;
 mod transactions;
 mod views;
@@ -53,12 +54,20 @@ pub(crate) struct InventoryPlugin;
 impl Plugin for InventoryPlugin {
     fn build(&self, app: &mut App) {
         app.add_command::<InventoryCommand>();
-        app.insert_resource(InventoryService::new(
-            InventoryConfig::load().expect("invalid inventory configuration"),
+        app.init_resource::<radar::RadarSurvey>();
+        let config = InventoryConfig::load().expect("invalid inventory configuration");
+        app.insert_resource(shared::world_time::TimeOfDay::new(
+            config.expedition.daylight,
+            config.expedition.night,
         ));
+        app.insert_resource(InventoryService::new(config));
         app.add_systems(
             FixedPostUpdate,
-            (expedition::tick, network::step)
+            (
+                expedition::tick,
+                network::step,
+                super::player::sync_crew_telemetry,
+            )
                 .chain()
                 .after(TickSet::SyncPositions)
                 .before(ReplicationSet::Collect),
