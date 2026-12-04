@@ -28,6 +28,37 @@ pub(super) fn card() -> egui::Frame {
         .corner_radius(2)
         .inner_margin(7)
 }
+
+/// Paint a hint without registering a panel that would capture the pointer.
+pub(super) fn pointer_hint(ctx: &egui::Context, message: String, edge: Color32) {
+    let Some(pointer) = ctx.pointer_hover_pos() else {
+        return;
+    };
+    let painter = ctx.layer_painter(egui::LayerId::new(
+        egui::Order::Tooltip,
+        egui::Id::new("world_pointer_hint"),
+    ));
+    let screen = ctx.viewport_rect().shrink(4.);
+    let text = painter.layout(
+        message,
+        egui::FontId::monospace(12.),
+        CREAM,
+        (screen.width() - 12.).max(1.),
+    );
+    let size = text.size() + egui::vec2(12., 8.);
+    let origin = pointer + egui::vec2(13., -size.y - 8.);
+    let origin = origin.clamp(screen.min, (screen.max - size).max(screen.min));
+    let rect = Rect::from_min_size(origin, size);
+    painter.rect(
+        rect,
+        1,
+        INK,
+        Stroke::new(1., edge),
+        egui::StrokeKind::Inside,
+    );
+    painter.galley(rect.min + egui::vec2(6., 4.), text, CREAM);
+}
+
 pub(super) fn slot_frame(p: &egui::Painter, r: Rect, edge: Color32, sprite: atlas::Sprite) -> bool {
     if sprite == atlas::CARGO {
         p.rect_filled(r.shrink(1.), 1, INK);
@@ -96,7 +127,36 @@ pub(super) fn item_glyph(p: &egui::Painter, rect: Rect, item: &str, tint: Color3
 }
 
 pub(super) fn fallback_glyph(p: &egui::Painter, rect: Rect, item: &str, tint: Color32) {
-    let pixels: [&str; 10] = match item {
+    let step = (rect.width().min(rect.height()) / 10.).floor().max(1.);
+    let origin = (rect.center() - egui::Vec2::splat(step * 5.)).round();
+    for (y, row) in glyph_pixels(item).iter().enumerate() {
+        for (x, pixel) in row.bytes().enumerate() {
+            if let Some(fill) = glyph_color(pixel, tint) {
+                p.rect_filled(
+                    Rect::from_min_size(
+                        origin + egui::vec2(x as f32, y as f32) * step,
+                        egui::Vec2::splat(step),
+                    ),
+                    0,
+                    fill,
+                );
+            }
+        }
+    }
+}
+
+pub(super) fn glyph_color(pixel: u8, tint: Color32) -> Option<Color32> {
+    Some(match pixel {
+        b'1' => tint.gamma_multiply(0.54),
+        b'2' => tint,
+        b'3' => tint.lerp_to_gamma(CREAM, 0.5),
+        b'4' => QUEST,
+        _ => return None,
+    })
+}
+
+pub(super) fn glyph_pixels(item: &str) -> [&'static str; 10] {
+    match item {
         "tank_t1" | "tank_t2" | "tank_t3" => [
             "...111....",
             "...233....",
@@ -241,27 +301,6 @@ pub(super) fn fallback_glyph(p: &egui::Painter, rect: Rect, item: &str, tint: Co
             "...1111...",
             "..........",
         ],
-    };
-    let step = (rect.width().min(rect.height()) / 10.).floor().max(1.);
-    let origin = (rect.center() - egui::Vec2::splat(step * 5.)).round();
-    for (y, row) in pixels.iter().enumerate() {
-        for (x, c) in row.bytes().enumerate() {
-            let fill = match c {
-                b'1' => tint.gamma_multiply(0.54),
-                b'2' => tint,
-                b'3' => tint.lerp_to_gamma(CREAM, 0.5),
-                b'4' => QUEST,
-                _ => continue,
-            };
-            p.rect_filled(
-                Rect::from_min_size(
-                    origin + egui::vec2(x as f32, y as f32) * step,
-                    egui::Vec2::splat(step),
-                ),
-                0,
-                fill,
-            );
-        }
     }
 }
 pub(super) fn icon_button(

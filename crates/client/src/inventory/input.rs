@@ -1,7 +1,11 @@
 //! Route semantic actions to confirmed inventory slots or eligible world targets.
-use super::state::{DragStack, InventoryClient, Prompt, Station};
+use super::{
+    presentation as paint, rendering as art,
+    state::{DragStack, InventoryClient, Prompt, Station},
+};
 use crate::{
     controls::{Action, GameplayBindings, shortcut_modifier_active},
+    entities::motion::LocalVisualPosition,
     net::{network::reset_disconnected_client, state::ClientState},
     player::camera::PlayerCamera,
     schedule::ClientSet,
@@ -13,7 +17,7 @@ use bevy_egui::{
     EguiContext, EguiContexts, EguiInput, EguiPrimaryContextPass, PrimaryEguiContext, egui,
 };
 use shared::{
-    components::{NetworkPhysicsState, Player},
+    components::{Health, NetworkPhysicsState, Player},
     inventory::{
         CURSOR_SLOT, Chest, Destination, GroundItem, InventoryAction, InventoryConfig, SlotRef,
         survival::{ExpeditionAction, SHIP_RADIUS, SITE_RADIUS, SUITS, TANKS},
@@ -22,9 +26,9 @@ use shared::{
     world::{TILE_SIZE, TilePos, object_center},
 };
 
-pub(super) const CHEST_HALF_WIDTH: f32 = 14.;
-pub(super) const PICKUP_RADIUS: f32 = 7.;
-pub(super) const PICKUP_HIT_RADIUS: f32 = PICKUP_RADIUS + 3.;
+pub(super) fn at_ship(position: Vec2) -> bool {
+    position.length_squared() <= SHIP_RADIUS * SHIP_RADIUS
+}
 
 pub(super) fn plugin(app: &mut App) {
     app.add_systems(
@@ -59,6 +63,12 @@ fn keyboard(
     let nearest = targets.find(&client, None);
     client.prompt = nearest.as_ref().map(Target::prompt);
     stow_cursor(&mut client, &targets.config);
+    let docked =
+        client.expedition_view().is_some() && targets.local_position(&client).is_some_and(at_ship);
+    if !docked && client.station.is_some_and(Station::requires_ship) {
+        client.station = None;
+        client.recipe = None;
+    }
 
     let mut ui = ui.single_mut().ok();
     let ctx = ui.as_mut().map(|(ctx, _)| ctx.get_mut().clone());
@@ -106,7 +116,7 @@ fn keyboard(
     {
         client.backpack_collapsed = !client.backpack_collapsed;
     }
-    if pressed(Action::Crafting) && client.state.expedition.is_some() {
+    if pressed(Action::Crafting) && docked {
         client.station = if client.station.is_some_and(Station::is_crafting) {
             None
         } else {
@@ -335,23 +345,61 @@ fn mouse(
         return;
     }
     let Ok(ctx) = contexts.ctx_mut() else { return };
-    if !world_secondary_click(ctx, &mut started_on_world) {
+    let secondary = world_secondary_click(ctx, &mut started_on_world);
+    let (camera, transform) = *camera;
+    let Some(point) = window
+        .cursor_position()
+        .and_then(|point| camera.viewport_to_world_2d(transform, point).ok())
+    else {
+        return;
+    };
+    if world_pointer_clear(ctx)
+        && let Some((_, slot)) = client.cursor()
+        && let Some(stack) = &slot.stack
+        && let Some((recipient, in_range)) = targets.handoff_target(&client, point)
+    {
+        let item = targets
+            .config
+            .items
+            .get(&stack.item)
+            .map_or(stack.item.as_str(), |def| &def.display_name);
+        let message = if in_range {
+            format!("Give {item} · Right-click")
+        } else {
+            "Move closer to give cargo".to_owned()
+        };
+        paint::pointer_hint(
+            ctx,
+            message,
+            if in_range {
+                paint::ACCENT
+            } else {
+                paint::QUEST
+            },
+        );
+        if secondary
+            && in_range
+            && let Some(action) =
+                client.gift_action(recipient, targets.config.rules.max_quantity_per_command)
+        {
+            client.enqueue(action);
+        }
         return;
     }
-    let (camera, transform) = *camera;
-    if let Some(point) = window.cursor_position()
-        && let Ok(point) = camera.viewport_to_world_2d(transform, point)
-        && let Some(target) = targets.find(&client, Some(point))
-    {
+    if secondary && let Some(target) = targets.find(&client, Some(point)) {
         target.activate(&mut client, targets.config.rules.max_quantity_per_command);
     }
 }
 
-pub(super) fn world_secondary_click(ctx: &egui::Context, started_on_world: &mut bool) -> bool {
-    let clear = !ctx.is_pointer_over_egui()
+fn world_pointer_clear(ctx: &egui::Context) -> bool {
+    !ctx.is_pointer_over_egui()
         && !ctx.egui_wants_pointer_input()
         && !egui::Popup::is_any_open(ctx)
-        && !egui::DragAndDrop::has_payload_of_type::<DragStack>(ctx);
+        && !egui::DragAndDrop::has_payload_of_type::<DragStack>(ctx)
+}
+
+pub(super) fn world_secondary_click(ctx: &egui::Context, started_on_world: &mut bool) -> bool {
+    let clear = world_pointer_clear(ctx);
     let (pressed, released, clicked) = ctx.input(|i| {
         let button = egui::PointerButton::Secondary;
         (
@@ -377,6 +425,7 @@ enum Target {
     Deposit(TilePos),
     Wreck(u16),
     Workbench,
+    Generator,
 }
 
 impl Target {
@@ -387,6 +436,7 @@ impl Target {
             Self::Deposit(_) => Prompt::Mine,
             Self::Wreck(_) => Prompt::SearchWreck,
             Self::Workbench => Prompt::Workbench,
+            Self::Generator => Prompt::Generator,
         }
     }
 
@@ -410,8 +460,12 @@ impl Target {
             },
             Self::Deposit(anchor) => InventoryAction::MineObject { anchor },
             Self::Wreck(id) => InventoryAction::Expedition(ExpeditionAction::WorkSite(id)),
-            Self::Workbench => {
-                client.station = Some(Station::Oxygen);
+            Self::Workbench | Self::Generator => {
+                client.station = Some(if self == Self::Workbench {
+                    Station::Oxygen
+                } else {
+                    Station::Generator
+                });
                 client.recipe = None;
                 return;
             }
@@ -423,7 +477,17 @@ impl Target {
 #[derive(SystemParam)]
 struct WorldInteractions<'w, 's> {
     config: Res<'w, InventoryConfig>,
-    players: Query<'w, 's, (&'static NetworkIdentity, &'static NetworkPhysicsState), With<Player>>,
+    players: Query<
+        'w,
+        's,
+        (
+            &'static NetworkIdentity,
+            &'static NetworkPhysicsState,
+            Option<&'static LocalVisualPosition>,
+            Option<&'static Health>,
+        ),
+        With<Player>,
+    >,
     chests: Query<'w, 's, (&'static NetworkIdentity, &'static NetworkPhysicsState), With<Chest>>,
     ground: Query<
         'w,
@@ -488,14 +552,38 @@ fn target_distance(
 }
 
 impl WorldInteractions<'_, '_> {
-    fn find(&self, client: &InventoryClient, pointer: Option<Vec2>) -> Option<Target> {
+    fn local_position(&self, client: &InventoryClient) -> Option<Vec2> {
         let player = client.state.player?;
-        let origin = self
-            .players
+        self.players
             .iter()
-            .find(|(identity, _)| identity.id == player)?
-            .1
-            .position;
+            .find(|(identity, _, _, _)| identity.id == player)
+            .map(|(_, state, _, _)| state.position)
+    }
+
+    fn handoff_target(&self, client: &InventoryClient, pointer: Vec2) -> Option<(u64, bool)> {
+        let origin = self.local_position(client)?;
+        // The animated player frame is 64 units wide, with transparent pixels around the suit.
+        let hit = HitArea::Box(Vec2::new(24., 30.));
+        self.players
+            .iter()
+            .filter(|(id, _, _, health)| {
+                Some(id.id) != client.state.player && health.is_some_and(|hp| hp.0 > 0)
+            })
+            .filter_map(|(id, state, visual, _)| {
+                let drawn = visual
+                    .and_then(|visual| visual.position)
+                    .unwrap_or(state.position);
+                let distance = hit.pointer_distance(pointer, drawn)?;
+                let in_range =
+                    origin.distance_squared(state.position) <= self.config.rules.give_range.powi(2);
+                Some((distance, id.id, in_range))
+            })
+            .min_by(|a, b| a.0.total_cmp(&b.0).then_with(|| a.1.cmp(&b.1)))
+            .map(|(_, id, in_range)| (id, in_range))
+    }
+
+    fn find(&self, client: &InventoryClient, pointer: Option<Vec2>) -> Option<Target> {
+        let origin = self.local_position(client)?;
         let mut nearest = None;
         let mut offer = |target, position, area, range| {
             if let Some(distance) = target_distance(origin, pointer, position, area, range)
@@ -509,7 +597,7 @@ impl WorldInteractions<'_, '_> {
             offer(
                 Target::Chest(id.id),
                 state.position,
-                HitArea::Box(Vec2::splat(CHEST_HALF_WIDTH)),
+                HitArea::Box(art::CHEST_SIZE / 2.),
                 self.config.rules.container_range,
             );
         }
@@ -521,7 +609,7 @@ impl WorldInteractions<'_, '_> {
                     quantity: item.stack.quantity,
                 },
                 state.position,
-                HitArea::Circle(PICKUP_HIT_RADIUS),
+                HitArea::Circle(art::DROP_SIZE / 2.),
                 self.config.rules.pickup_range,
             );
         }
@@ -574,19 +662,29 @@ impl WorldInteractions<'_, '_> {
             }
         }
         nearest.map(|(_, target)| target).or_else(|| {
-            // The hull is an area, so smaller targets within it take precedence.
-            client.state.expedition.as_ref()?;
-            target_distance(
-                origin,
-                pointer,
-                Vec2::ZERO,
-                HitArea::Visual(Rect::from_corners(
-                    Vec2::new(-128., -55.),
-                    Vec2::new(130., 103.),
-                )),
-                SHIP_RADIUS,
-            )?;
-            Some(Target::Workbench)
+            // Loot and storage on the deck take precedence over the ship controls.
+            if client.expedition_view().is_none() || !at_ship(origin) {
+                return None;
+            }
+            if let Some(point) = pointer {
+                if Rect::from_center_size(art::GENERATOR_POSITION, art::GENERATOR_SIZE)
+                    .contains(point)
+                {
+                    return Some(Target::Generator);
+                }
+                return art::deck_bounds()
+                    .contains(point)
+                    .then_some(Target::Workbench);
+            }
+            Some(
+                if origin.distance_squared(art::GENERATOR_POSITION)
+                    < origin.distance_squared(art::WORKBENCH_POSITION)
+                {
+                    Target::Generator
+                } else {
+                    Target::Workbench
+                },
+            )
         })
     }
 }

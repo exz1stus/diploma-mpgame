@@ -55,7 +55,7 @@ pub(super) fn draw(
             if player.is_none() {
                 ui.label("Synchronizing cargo…");
             }
-            if let Some((source, slot)) = client.cursor()
+            if let Some((_, slot)) = client.cursor()
                 && let Some(stack) = slot.stack.as_ref()
                 && !nearby.is_empty()
             {
@@ -74,11 +74,8 @@ pub(super) fn draw(
                             )
                             .clicked()
                         {
-                            action = Some(Action::TransferContainerItem {
-                                source,
-                                destination: shared::inventory::Destination::Auto(other),
-                                quantity: stack.quantity.min(config.rules.max_quantity_per_command),
-                            });
+                            action =
+                                client.gift_action(other, config.rules.max_quantity_per_command);
                         }
                     }
                 });

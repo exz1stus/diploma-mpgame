@@ -116,6 +116,118 @@ fn keyboard_shortcuts_select_and_close_the_expected_panels() {
 }
 
 #[test]
+fn ship_stations_require_proximity_but_navigation_is_available_in_the_field() {
+    let mut app = fixture();
+    press(&mut app, KeyCode::KeyC);
+    assert!(
+        inventory(&mut app)
+            .station
+            .is_some_and(Station::is_crafting)
+    );
+    let player = app
+        .world_mut()
+        .query_filtered::<Entity, With<Player>>()
+        .single(app.world())
+        .unwrap();
+
+    app.world_mut()
+        .get_mut::<NetworkPhysicsState>(player)
+        .unwrap()
+        .position = art::GENERATOR_POSITION;
+    press(&mut app, KeyCode::KeyF);
+    assert!(inventory(&mut app).station == Some(Station::Generator));
+
+    app.world_mut()
+        .get_mut::<NetworkPhysicsState>(player)
+        .unwrap()
+        .position = Vec2::X * (SHIP_RADIUS + 1.);
+    press(&mut app, KeyCode::KeyC);
+    assert!(inventory(&mut app).station.is_none());
+    press(&mut app, KeyCode::KeyF);
+    assert!(inventory(&mut app).station.is_none());
+    press(&mut app, KeyCode::KeyM);
+    assert!(inventory(&mut app).station == Some(Station::Radar));
+
+    let world = app.world_mut();
+    let mut system =
+        bevy::ecs::system::SystemState::<(WorldInteractions, Res<InventoryClient>)>::new(world);
+    let (targets, client) = system.get(world).unwrap();
+    assert_eq!(targets.find(&client, Some(art::GENERATOR_POSITION)), None);
+    world
+        .get_mut::<NetworkPhysicsState>(player)
+        .unwrap()
+        .position = Vec2::ZERO;
+    let (targets, client) = system.get(world).unwrap();
+    assert_eq!(
+        targets.find(&client, Some(art::GENERATOR_POSITION)),
+        Some(Target::Generator)
+    );
+    assert_eq!(
+        targets.find(&client, Some(art::WORKBENCH_POSITION)),
+        Some(Target::Workbench)
+    );
+}
+
+#[test]
+fn handoff_aims_at_the_drawn_teammate_and_checks_authoritative_range() {
+    let mut app = fixture();
+    let mut client = inventory(&mut app);
+    assert!(client.gift_action(2, 1).is_none());
+    let cursor = &mut client.state.views[0].inventory.cursor;
+    cursor.stack = Some(stack(TANKS[1], 141));
+    cursor.revision = 8;
+
+    let world = app.world_mut();
+    let range = world.resource::<InventoryConfig>().rules.give_range;
+    let drawn = Vec2::new(0., 55.);
+    let mut visual = LocalVisualPosition::default();
+    visual.position = Some(drawn);
+    let teammate = world
+        .spawn((
+            Player,
+            Health(10),
+            NetworkIdentity { id: 2 },
+            physics(Vec2::X * range),
+            visual,
+        ))
+        .id();
+    let mut system =
+        bevy::ecs::system::SystemState::<(WorldInteractions, Res<InventoryClient>)>::new(world);
+    let (targets, client) = system.get(world).unwrap();
+    assert_eq!(targets.handoff_target(&client, Vec2::ZERO), None);
+    assert_eq!(targets.handoff_target(&client, Vec2::X * range), None);
+    assert_eq!(targets.handoff_target(&client, drawn), Some((2, true)));
+    assert!(matches!(
+        client.gift_action(2, 1),
+        Some(InventoryAction::TransferContainerItem {
+            source: SlotRef {
+                inventory: 1,
+                slot: CURSOR_SLOT,
+                expected_revision: 8
+            },
+            destination: Destination::Auto(2),
+            quantity: 1,
+        })
+    ));
+    assert_eq!(
+        client.cursor().unwrap().1.stack.as_ref().unwrap().charge,
+        141
+    );
+
+    world
+        .get_mut::<NetworkPhysicsState>(teammate)
+        .unwrap()
+        .position
+        .x += 1.;
+    let (targets, client) = system.get(world).unwrap();
+    assert_eq!(targets.handoff_target(&client, drawn), Some((2, false)));
+
+    world.get_mut::<Health>(teammate).unwrap().0 = 0;
+    let (targets, client) = system.get(world).unwrap();
+    assert_eq!(targets.handoff_target(&client, drawn), None);
+}
+
+#[test]
 fn hotbar_selects_tenth_slot_and_drop_prefers_held_items() {
     let mut app = fixture();
     inventory(&mut app).state.views[0].inventory.slots[9].stack = Some(stack("wood", 0));

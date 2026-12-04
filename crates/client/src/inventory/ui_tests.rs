@@ -179,6 +179,15 @@ impl Harness {
         self.click(pos);
     }
 
+    fn shows_text(&mut self, label: &str) -> bool {
+        let output = self.settle();
+        let visible = output.shapes.iter().any(|shape| {
+            matches!(&shape.shape, egui::Shape::Text(text) if text.galley.job.text == label)
+        });
+        output.drop_without_applying_deltas();
+        visible
+    }
+
     fn slots(&mut self) -> Vec<egui::Rect> {
         let size = super::super::presentation::slot_size(self.size.x);
         let output = self.settle();
@@ -529,7 +538,7 @@ fn crafting_sidebar_requires_resources_power_and_workbench_range() {
         });
     }
     h.client.position = Vec2::splat(1000.);
-    h.click_text(&label);
+    assert!(!h.shows_text(&label));
     assert!(h.client.actions.is_empty());
     h.client.position = Vec2::ZERO;
     h.client.state.expedition.as_mut().unwrap().battery = 0;
@@ -555,6 +564,9 @@ fn generator_panel_only_feeds_carried_coal_at_hull() {
         .as_mut()
         .unwrap()
         .item = "coal".into();
+    h.client.position = Vec2::splat(1000.);
+    assert!(!h.shows_text("Feed 1 coal"));
+    h.client.position = Vec2::ZERO;
     h.click_text("Feed 1 coal");
     assert!(matches!(
         h.client.actions.pop_front(),

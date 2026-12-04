@@ -77,9 +77,11 @@ pub(super) fn inventory_ui(
             .unwrap_or(state.position);
         if Some(identity.id) != inventory.state.player {
             positions.push((identity.id, position));
-            if origin.is_some_and(|origin| {
-                origin.distance_squared(state.position) <= config.rules.give_range.powi(2)
-            }) {
+            if health.is_some_and(|hp| hp.0 > 0)
+                && origin.is_some_and(|origin| {
+                    origin.distance_squared(state.position) <= config.rules.give_range.powi(2)
+                })
+            {
                 nearby.push(identity.id);
             }
         }

@@ -2,8 +2,8 @@
 
 use bevy::prelude::Resource;
 use shared::inventory::{
-    InventoryAction, InventoryCommand, InventoryError, InventoryPacket, InventoryState, ItemStack,
-    SlotRef,
+    Destination, InventoryAction, InventoryCommand, InventoryError, InventoryPacket,
+    InventoryState, ItemStack, SlotRef,
 };
 use std::collections::VecDeque;
 
@@ -53,6 +53,10 @@ impl Station {
     pub(super) fn is_crafting(self) -> bool {
         matches!(self, Self::Oxygen | Self::Thermal | Self::Mission)
     }
+
+    pub(super) fn requires_ship(self) -> bool {
+        self.is_crafting() || self == Self::Generator
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -62,6 +66,7 @@ pub(super) enum Prompt {
     OpenStorage,
     SearchWreck,
     Workbench,
+    Generator,
 }
 
 impl Prompt {
@@ -72,6 +77,7 @@ impl Prompt {
             Self::OpenStorage => "Open storage",
             Self::SearchWreck => "Search wreck",
             Self::Workbench => "Use workbench",
+            Self::Generator => "Use reserve generator",
         }
     }
 }
@@ -173,6 +179,15 @@ impl InventoryClient {
             },
             slot,
         ))
+    }
+
+    pub(super) fn gift_action(&self, recipient: u64, limit: u32) -> Option<InventoryAction> {
+        let (source, slot) = self.cursor()?;
+        Some(InventoryAction::TransferContainerItem {
+            source,
+            destination: Destination::Auto(recipient),
+            quantity: slot.stack.as_ref()?.quantity.min(limit),
+        })
     }
 
     pub(super) fn selected_stack(&self) -> Option<(SlotRef, &ItemStack)> {

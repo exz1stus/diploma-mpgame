@@ -1,4 +1,4 @@
-use super::state::Station;
+use super::{input::at_ship, state::Station};
 use super::{presentation as paint, state::InventoryClient};
 use crate::controls::{Action, GameplayBindings};
 use bevy::math::Vec2;
@@ -150,8 +150,7 @@ pub(super) fn draw(
         }
         return;
     };
-    let pos = client.position;
-    let docked = pos.length() <= SHIP_RADIUS;
+    let docked = at_ship(client.position);
     let tank = &view.gear.tank;
     let temp = view.gear.temperature_celsius;
     let oxygen = tank.charge / oxygen_drain(&tank.item, temp);
@@ -294,6 +293,9 @@ fn stations(
                         (Station::Generator, "generator", "Reserve generator"),
                         (Station::Radar, "radar", "Crew radar"),
                     ] {
+                        if station.requires_ship() && !docked {
+                            continue;
+                        }
                         let selected = client.station == Some(station);
                         let action = if station == Station::Radar {
                             Some(Action::Navigation)
@@ -319,9 +321,8 @@ fn stations(
                         }
                     }
                 });
-                if let Some(station) = client
-                    .station
-                    .filter(|station| !matches!(station, Station::Crew | Station::Radar))
+                if docked
+                    && let Some(station) = client.station.filter(|station| station.requires_ship())
                 {
                     paint::card().show(ui, |ui| {
                         ui.vertical(|ui| {
@@ -330,8 +331,8 @@ fn stations(
                                 .id_salt("station_contents")
                                 .max_height((height * 0.50).max(120.))
                                 .show(ui, |ui| match station {
-                                    Station::Generator => generator(ui, config, client, docked),
-                                    category => crafting(ui, config, client, category, docked),
+                                    Station::Generator => generator(ui, config, client),
+                                    category => crafting(ui, config, client, category),
                                 });
                         })
                     });
@@ -340,12 +341,7 @@ fn stations(
         });
 }
 
-fn generator(
-    ui: &mut egui::Ui,
-    config: &InventoryConfig,
-    client: &mut InventoryClient,
-    docked: bool,
-) {
+fn generator(ui: &mut egui::Ui, config: &InventoryConfig, client: &mut InventoryClient) {
     let Some(v) = client.state.expedition.as_ref() else {
         return;
     };
@@ -375,13 +371,10 @@ fn generator(
         "{coal} coal carried · {} s per coal",
         config.expedition.coal_seconds
     ));
-    if !docked {
-        ui.small("Return to the hull to refuel.");
-    }
     button(
         ui,
         client,
-        docked && coal > 0 && !v.sos,
+        coal > 0 && !v.sos,
         "Feed 1 coal",
         ExpeditionAction::Fuel,
     );
@@ -415,7 +408,6 @@ fn crafting(
     config: &InventoryConfig,
     client: &mut InventoryClient,
     category: Station,
-    docked: bool,
 ) {
     let Some(v) = client.state.expedition.as_ref() else {
         return;
@@ -527,15 +519,13 @@ fn crafting(
             paint::item_glyph(ui.painter(), rect, "blueprint", paint::ACCENT);
             ui.add(egui::Label::new(egui::RichText::new(reason).color(paint::QUEST)).wrap());
         });
-    } else if !docked {
-        ui.small("Requires ship workbench");
     } else if !v.powered || v.battery < recipe.power {
         ui.colored_label(paint::DANGER, "Insufficient ship power");
     }
     button(
         ui,
         client,
-        lock.is_none() && stocked && docked && v.powered && v.battery >= recipe.power && !v.sos,
+        lock.is_none() && stocked && v.powered && v.battery >= recipe.power && !v.sos,
         &format!(
             "{} · {} power",
             if recipe.product == BEACON {
